@@ -1,0 +1,558 @@
+import { db, MODO_TESTE } from './db.js';
+import { esc, dinheiro, lerValor, valorParaCampo, soma, hojeISO, addDias, addMeses, mesAtual, nomeMes, nomeDia, horaCurta } from './util.js';
+
+const st = {
+  user: null,
+  tela: 'hoje',
+  mes: mesAtual(),
+  cats: [],
+  avisoVisto: false,
+  filtro: 'todos',
+  passados: false
+};
+const app = document.getElementById('app');
+let renderSeq = 0;
+
+const SERVICOS = ['Lavagem simples', 'Lavagem completa', 'Cera', 'Higienização', 'Polimento', 'Motor'];
+const FORMAS = [['pix', 'Pix'], ['dinheiro', 'Dinheiro'], ['debito', 'Débito'], ['cartao', 'Cartão']];
+const STATUS = {
+  marcado: 'Marcado',
+  confirmado: 'Confirmado',
+  feito: 'Feito',
+  faltou: 'Faltou',
+  cancelado: 'Cancelado'
+};
+const IC = {
+  hoje: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>',
+  agenda: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+  mais: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M12 5v14M5 12h14"/></svg>',
+  caixa: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 5-6"/></svg>',
+  clientes: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
+  esq: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M15 18l-6-6 6-6"/></svg>',
+  dir: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18l6-6-6-6"/></svg>',
+  olho: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>',
+  olhoFechado: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3l18 18M10.6 10.6A3 3 0 0 0 12 15a3 3 0 0 0 2.4-4.4M9.9 5.1A10.8 10.8 0 0 1 12 5c6.5 0 10 7 10 7a18 18 0 0 1-4.1 4.9M6.1 6.1C3.7 7.8 2 12 2 12a18 18 0 0 0 6.2 5.9"/></svg>'
+};
+
+function toast(msg) {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), 2600);
+}
+const $ = (sel, raiz = document) => raiz.querySelector(sel);
+const $$ = (sel, raiz = document) => [...raiz.querySelectorAll(sel)];
+const cat = id => st.cats.find(c => c.id === id);
+const dia = iso => String(iso || '').slice(0, 10);
+const formaNome = id => (FORMAS.find(([k]) => k === id) || [, 'Pix'])[1];
+
+function abrirModal(titulo, html, aoMontar) {
+  const fundo = document.createElement('div');
+  fundo.className = 'modal-fundo';
+  fundo.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><h3>${esc(titulo)}</h3>${html}</div>`;
+  const fechar = () => fundo.remove();
+  fundo.addEventListener('click', e => { if (e.target === fundo) fechar(); });
+  document.body.appendChild(fundo);
+  aoMontar && aoMontar($('.modal', fundo), fechar);
+  return fechar;
+}
+function confirmar(msg) {
+  return new Promise(res => {
+    abrirModal(msg, `<div class="acoes"><button type="button" class="botao sec" data-n>Cancelar</button><button type="button" class="botao perigo" data-s>Excluir</button></div>`,
+      (m, fechar) => {
+        $('[data-n]', m).onclick = () => { fechar(); res(false); };
+        $('[data-s]', m).onclick = () => { fechar(); res(true); };
+      });
+  });
+}
+async function tentar(fn, msg = 'Não foi possível salvar') {
+  try { return await fn(); }
+  catch (e) { console.error(e); toast(`${msg}: ${e.message || e}`); throw e; }
+}
+
+function waLink(tel, texto) {
+  let n = String(tel || '').replace(/\D/g, '');
+  if (n.length < 10) return '';
+  if (n.length <= 11) n = '55' + n;
+  return `https://wa.me/${n}?text=${encodeURIComponent(texto)}`;
+}
+function textoAviso(a) {
+  const quando = dia(a.data) === addDias(hojeISO(), 1) ? 'amanhã' : nomeDia(a.data);
+  return `Oi ${a.nome}! Passando para confirmar seu horário ${quando} às ${horaCurta(a.hora)} para ${a.servico}. Você consegue vir?`;
+}
+
+async function iniciar() {
+  try { st.user = await db.getUser(); } catch { st.user = null; }
+  if (!st.user) return telaLogin();
+  st.cats = await db.list('categorias');
+  render();
+}
+
+function telaLogin() {
+  app.innerHTML = `
+    <div class="login">
+      <div class="marca"><img src="logo.png" alt="Carro clássico"><h1>Lava Jato</h1><p>Caixa e agenda</p></div>
+      <form id="f">
+        <label class="campo"><span>E-mail</span><input type="email" name="email" required autocomplete="username"></label>
+        <label class="campo"><span>Senha</span>
+          <div class="senha-box">
+            <input type="password" name="senha" required autocomplete="current-password">
+            <button type="button" class="olho" id="b-olho" aria-label="Mostrar senha">${IC.olho}</button>
+          </div>
+        </label>
+        <p class="erro" id="erro" hidden></p>
+        <button class="botao bloco">Entrar</button>
+      </form>
+    </div>`;
+  const senha = $('input[name=senha]');
+  $('#b-olho').onclick = () => {
+    const mostra = senha.type === 'password';
+    senha.type = mostra ? 'text' : 'password';
+    $('#b-olho').innerHTML = mostra ? IC.olhoFechado : IC.olho;
+  };
+  $('#f').onsubmit = async e => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const erro = $('#erro');
+    try {
+      st.user = await db.signIn(fd.get('email'), fd.get('senha'));
+      st.cats = await db.list('categorias');
+      render();
+    } catch (err) {
+      erro.hidden = false;
+      erro.textContent = err.message || 'Não foi possível entrar.';
+    }
+  };
+}
+
+function casca(titulo, corpo, comMes) {
+  const mes = comMes ? `<div class="mes-sel">
+      <button type="button" class="icone-btn" data-mes="-1" aria-label="Mês anterior">${IC.esq}</button>
+      <span>${esc(nomeMes(st.mes))}</span>
+      <button type="button" class="icone-btn" data-mes="1" aria-label="Próximo mês">${IC.dir}</button>
+    </div>` : '';
+  const itens = [['hoje', 'Hoje'], ['agenda', 'Agenda'], ['novo', 'Novo'], ['caixa', 'Caixa'], ['clientes', 'Clientes']];
+  app.innerHTML = `
+    <div class="layout">
+      <header class="topo"><h1>${esc(titulo)}</h1>${mes}</header>
+      <main class="conteudo">${corpo}</main>
+      <nav class="nav">
+        <img class="marca-nav" src="logo.png" alt=""><div class="marca-nome">Lava Jato</div>
+        ${itens.map(([id, rot]) => `<button type="button" data-tela="${id}" class="${id === 'novo' ? 'lancar ' : ''}${st.tela === id ? 'ativo' : ''}">
+          ${id === 'novo' ? `<span class="bolha">${IC.mais}</span>` : IC[id]}<span>${rot}</span></button>`).join('')}
+      </nav>
+    </div>`;
+  $$('[data-tela]').forEach(b => b.onclick = () => {
+    if (b.dataset.tela === 'novo') return abrirAgendamento(null);
+    st.tela = b.dataset.tela;
+    window.scrollTo(0, 0);
+    render();
+  });
+  $$('[data-mes]').forEach(b => b.onclick = () => { st.mes = addMeses(st.mes, Number(b.dataset.mes)); render(); });
+}
+
+async function render() {
+  const seq = ++renderSeq;
+  try {
+    if (st.tela === 'hoje') await telaHoje(seq);
+    else if (st.tela === 'agenda') await telaAgenda(seq);
+    else if (st.tela === 'caixa') await telaCaixa(seq);
+    else if (st.tela === 'clientes') await telaClientes(seq);
+  } catch (e) {
+    if (seq !== renderSeq) return;
+    console.error(e);
+    casca('Ops', `<div class="card"><p>Não foi possível carregar.</p><p class="erro">${esc(e.message || e)}</p>
+      <button class="botao" onclick="location.reload()">Tentar de novo</button></div>`);
+  }
+}
+
+function linhaAg(a) {
+  return `<div class="linha clicavel" data-ag="${a.id}">
+    <div class="hora">${esc(horaCurta(a.hora))}</div>
+    <div class="info">
+      <div class="tit">${esc(a.nome)}</div>
+      <div class="sub">${esc(a.servico)}${a.carro ? ' · ' + esc(a.carro) : ''}${a.aviso_em ? ' · avisado' : ''}</div>
+    </div>
+    <span class="status st-${a.status}">${STATUS[a.status] || ''}</span>
+  </div>`;
+}
+
+async function telaHoje(seq) {
+  const hoje = hojeISO();
+  const amanha = addDias(hoje, 1);
+  const [ags, lancs] = await Promise.all([
+    db.list('agendamentos'),
+    db.list('lancamentos', { gte: { data: st.mes }, lt: { data: addMeses(st.mes, 1) } })
+  ]);
+  if (seq !== renderSeq) return;
+  const doDia = ags.filter(a => dia(a.data) === hoje && a.status !== 'cancelado')
+    .sort((a, b) => String(a.hora).localeCompare(String(b.hora)));
+  const deAmanha = ags.filter(a => dia(a.data) === amanha && (a.status === 'marcado' || a.status === 'confirmado'));
+  const entradas = soma(lancs.filter(l => l.tipo === 'entrada'));
+  const saidas = soma(lancs.filter(l => l.tipo === 'saida'));
+  casca('Hoje', `
+    <div class="hero"><img src="logo.png" alt="Carro clássico"><div class="txt"><h2>Lava Jato</h2><p>${esc(nomeDia(hoje))}</p></div></div>
+    ${MODO_TESTE ? '<p class="dica">Os dados ficam só neste aparelho, até ligar o banco.</p>' : ''}
+    ${deAmanha.length ? `<div class="card"><div class="sec-tit"><h2>Amanhã, ${deAmanha.length} ${deAmanha.length === 1 ? 'horário' : 'horários'}</h2>
+      <button type="button" class="botao pq wa" id="b-avisar">Avisar</button></div>
+      <p class="dica">O aviso abre o WhatsApp com a mensagem pronta. Um toque envia.</p></div>` : ''}
+    <div class="card"><h2>Horários de hoje</h2>
+      ${doDia.map(linhaAg).join('') || '<div class="vazio">Nenhum horário hoje.</div>'}
+      <button type="button" class="botao bloco" id="b-novo" style="margin-top:8px">Novo horário</button>
+    </div>
+    <div class="kpis">
+      <div class="kpi"><div class="rot">Entrou no mês</div><div class="val pos">${dinheiro(entradas)}</div></div>
+      <div class="kpi"><div class="rot">Saiu no mês</div><div class="val neg">${dinheiro(saidas)}</div></div>
+      <div class="kpi saldo"><div class="rot">Saldo do mês</div><div class="val ${entradas - saidas >= 0 ? 'pos' : 'neg'}">${dinheiro(entradas - saidas)}</div></div>
+    </div>`);
+  $$('[data-ag]').forEach(el => el.onclick = () => abrirAgendamento(ags.find(a => a.id === el.dataset.ag)));
+  $('#b-novo').onclick = () => abrirAgendamento(null);
+  const av = $('#b-avisar');
+  if (av) av.onclick = () => mostrarAvisos(deAmanha);
+  if (!st.avisoVisto && deAmanha.some(a => !a.aviso_em)) mostrarAvisos(deAmanha.filter(a => !a.aviso_em));
+}
+
+function mostrarAvisos(lista) {
+  if (!lista.length || document.querySelector('.aviso-fundo')) return;
+  st.avisoVisto = true;
+  const fundo = document.createElement('div');
+  fundo.className = 'aviso-fundo';
+  const desenhar = itens => {
+    fundo.innerHTML = `<div class="aviso-tela" role="dialog" aria-modal="true">
+      <h2>Confirmar amanhã</h2>
+      <p class="dica">Toque em WhatsApp, confira a mensagem e envie.</p>
+      ${itens.map(a => `<div class="linha" data-id="${a.id}">
+        <div class="info"><div class="tit">${esc(horaCurta(a.hora))} · ${esc(a.nome)}</div>
+          <div class="sub">${esc(a.servico)}${a.telefone ? '' : ' · sem telefone'}</div></div>
+        <button type="button" class="botao pq wa" data-wa="${a.id}" ${a.telefone ? '' : 'disabled'}>WhatsApp</button>
+      </div>`).join('') || '<div class="vazio">Ninguém pendente.</div>'}
+      <button type="button" class="botao sec bloco" id="b-fechar" style="margin-top:12px">Fechar</button>
+    </div>`;
+    $('#b-fechar', fundo).onclick = () => fundo.remove();
+    $$('[data-wa]', fundo).forEach(b => b.onclick = async () => {
+      const a = itens.find(x => x.id === b.dataset.wa);
+      const link = waLink(a.telefone, textoAviso(a));
+      if (!link) return toast('Cadastre o telefone com DDD.');
+      window.open(link, '_blank', 'noopener');
+      await tentar(() => db.update('agendamentos', a.id, { aviso_em: new Date().toISOString() }));
+      a.aviso_em = new Date().toISOString();
+      toast('WhatsApp aberto');
+      render();
+    });
+  };
+  desenhar(lista);
+  fundo.addEventListener('click', e => { if (e.target === fundo) fundo.remove(); });
+  document.body.appendChild(fundo);
+}
+
+async function telaAgenda(seq) {
+  const ags = await db.list('agendamentos');
+  if (seq !== renderSeq) return;
+  const hoje = hojeISO();
+  const visiveis = ags
+    .filter(a => st.passados ? dia(a.data) < hoje : dia(a.data) >= hoje)
+    .sort((a, b) => dia(a.data).localeCompare(dia(b.data)) || String(a.hora).localeCompare(String(b.hora)));
+  const grupos = new Map();
+  for (const a of visiveis) {
+    const k = dia(a.data);
+    if (!grupos.has(k)) grupos.set(k, []);
+    grupos.get(k).push(a);
+  }
+  const blocos = [...grupos.entries()].map(([data, itens]) =>
+    `<div class="dia">${esc(nomeDia(data))}${data === hoje ? ' · hoje' : ''}${data === addDias(hoje, 1) ? ' · amanhã' : ''}</div>
+     <div class="card">${itens.map(linhaAg).join('')}</div>`).join('');
+  casca('Agenda', `
+    <div class="chips" style="margin-bottom:12px">
+      <button type="button" class="chip ${st.passados ? '' : 'on'}" id="b-prox">Próximos</button>
+      <button type="button" class="chip ${st.passados ? 'on' : ''}" id="b-ant">Anteriores</button>
+    </div>
+    ${blocos || '<div class="card"><div class="vazio">Nenhum horário aqui.</div></div>'}
+    <button type="button" class="botao bloco" id="b-novo">Novo horário</button>`);
+  $('#b-prox').onclick = () => { st.passados = false; render(); };
+  $('#b-ant').onclick = () => { st.passados = true; render(); };
+  $('#b-novo').onclick = () => abrirAgendamento(null);
+  $$('[data-ag]').forEach(el => el.onclick = () => abrirAgendamento(ags.find(a => a.id === el.dataset.ag)));
+}
+
+function chips(opcoes, atual, attr) {
+  return opcoes.map(o => {
+    const [id, rot] = Array.isArray(o) ? o : [o, o];
+    return `<button type="button" class="chip ${atual === id ? 'on' : ''}" data-${attr}="${esc(id)}">${esc(rot)}</button>`;
+  }).join('');
+}
+
+async function abrirAgendamento(atual) {
+  const existente = atual?.id ? atual : null;
+  const clientes = await db.list('clientes');
+  clientes.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  const o = {
+    nome: atual?.nome || '',
+    telefone: atual?.telefone || '',
+    carro: atual?.carro || '',
+    data: dia(atual?.data) || hojeISO(),
+    hora: horaCurta(atual?.hora) || '08:00',
+    servico: atual?.servico || SERVICOS[0],
+    valor: atual?.valor ?? '',
+    forma: atual?.forma || 'pix',
+    status: atual?.status || 'marcado'
+  };
+  abrirModal(existente ? 'Horário' : 'Novo horário', `
+    <form id="mf" autocomplete="off">
+      ${clientes.length ? `<div class="campo"><span class="rotulo">Cliente já cadastrado</span><div class="chips">${
+        clientes.slice(0, 12).map(c => `<button type="button" class="chip" data-cli="${c.id}">${esc(c.nome)}</button>`).join('')
+      }</div></div>` : ''}
+      <label class="campo"><span>Nome</span><input name="nome" required maxlength="80" value="${esc(o.nome)}"></label>
+      <label class="campo"><span>Telefone com DDD</span><input name="telefone" type="tel" inputmode="tel" value="${esc(o.telefone)}" placeholder="11999998888"></label>
+      <label class="campo"><span>Carro</span><input name="carro" maxlength="60" value="${esc(o.carro)}" placeholder="Ex.: Gol prata"></label>
+      <label class="campo"><span>Data</span><input name="data" type="date" required value="${esc(o.data)}"></label>
+      <label class="campo"><span>Hora</span><input name="hora" type="time" required value="${esc(o.hora)}"></label>
+      <div class="campo"><span class="rotulo">Serviço</span><div class="chips" id="servicos">${chips(SERVICOS, o.servico, 'serv')}</div></div>
+      <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
+      <div class="campo"><span class="rotulo">Pagamento</span><div class="chips" id="formas">${chips(FORMAS, o.forma, 'forma')}</div></div>
+      ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS), o.status, 'st')}</div></div>` : ''}
+      <button class="botao bloco">Salvar</button>
+    </form>
+    ${existente ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir horário</button>' : ''}`, (m, fechar) => {
+    const ler = () => {
+      const fd = new FormData($('#mf', m));
+      o.nome = String(fd.get('nome') || '').trim();
+      o.telefone = String(fd.get('telefone') || '').trim();
+      o.carro = String(fd.get('carro') || '').trim();
+      o.data = fd.get('data');
+      o.hora = fd.get('hora');
+      const v = String(fd.get('valor') || '').trim();
+      o.valor = v ? lerValor(v) : null;
+    };
+    $$('[data-cli]', m).forEach(b => b.onclick = () => {
+      const c = clientes.find(x => x.id === b.dataset.cli);
+      if (!c) return;
+      $('[name=nome]', m).value = c.nome;
+      $('[name=telefone]', m).value = c.telefone || '';
+      $('[name=carro]', m).value = c.carro || '';
+    });
+    const liga = (sel, campo) => $$('[' + sel + ']', m).forEach(b => b.onclick = () => {
+      o[campo] = b.dataset[campo === 'servico' ? 'serv' : campo === 'forma' ? 'forma' : 'st'];
+      b.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
+    });
+    liga('data-serv', 'servico');
+    liga('data-forma', 'forma');
+    liga('data-st', 'status');
+    $('#mf', m).onsubmit = async e => {
+      e.preventDefault();
+      ler();
+      if (!o.nome) return toast('Escreva o nome.');
+      if (o.valor != null && (isNaN(o.valor) || o.valor < 0)) return toast('Valor inválido.');
+      const btn = $('button.botao.bloco', e.target);
+      btn.disabled = true;
+      try {
+        await tentar(async () => {
+          const cliente = await garantirCliente(clientes, o);
+          const dados = {
+            cliente_id: cliente?.id || null, nome: o.nome, telefone: o.telefone, carro: o.carro,
+            data: o.data, hora: o.hora, servico: o.servico, valor: o.valor, forma: o.forma, status: o.status
+          };
+          let salvo = existente;
+          if (existente) salvo = await db.update('agendamentos', existente.id, dados);
+          else salvo = (await db.insert('agendamentos', [dados]))[0];
+          if (salvo.status === 'feito' && !salvo.lancamento_id && salvo.valor > 0) await lancarDoAgendamento(salvo);
+        });
+      } catch { btn.disabled = false; return; }
+      fechar();
+      toast('Horário salvo');
+      render();
+    };
+    const exc = $('#b-exc', m);
+    if (exc) exc.onclick = async () => {
+      if (!await confirmar('Excluir este horário?')) return;
+      await tentar(() => db.remove('agendamentos', { eq: { id: existente.id } }), 'Não foi possível excluir');
+      fechar();
+      render();
+    };
+  });
+}
+
+async function garantirCliente(clientes, o) {
+  const nome = o.nome.toLocaleLowerCase('pt-BR');
+  let c = clientes.find(x => x.nome.toLocaleLowerCase('pt-BR') === nome);
+  if (!c) {
+    c = (await db.insert('clientes', [{ nome: o.nome, telefone: o.telefone, carro: o.carro }]))[0];
+    clientes.push(c);
+  } else if ((o.telefone && o.telefone !== c.telefone) || (o.carro && o.carro !== c.carro)) {
+    c = await db.update('clientes', c.id, { telefone: o.telefone || c.telefone, carro: o.carro || c.carro });
+  }
+  return c;
+}
+
+async function lancarDoAgendamento(ag) {
+  const categoria = st.cats.find(c => c.tipo === 'entrada' && c.nome === 'Lavagem') || st.cats.find(c => c.tipo === 'entrada');
+  const [l] = await db.insert('lancamentos', [{
+    tipo: 'entrada', data: dia(ag.data), descricao: `${ag.servico} · ${ag.nome}`,
+    categoria_id: categoria?.id || null, valor: Number(ag.valor), forma: ag.forma || 'pix', agendamento_id: ag.id
+  }]);
+  await db.update('agendamentos', ag.id, { lancamento_id: l.id });
+}
+
+async function telaCaixa(seq) {
+  const lancs = await db.list('lancamentos', { gte: { data: st.mes }, lt: { data: addMeses(st.mes, 1) } });
+  if (seq !== renderSeq) return;
+  lancs.sort((a, b) => dia(b.data).localeCompare(dia(a.data)) || (b.criado_em || '').localeCompare(a.criado_em || ''));
+  const vis = lancs.filter(l => st.filtro === 'todos' || l.tipo === st.filtro);
+  const entradas = soma(lancs.filter(l => l.tipo === 'entrada'));
+  const saidas = soma(lancs.filter(l => l.tipo === 'saida'));
+  const porCat = {};
+  for (const l of lancs.filter(x => x.tipo === 'saida')) porCat[l.categoria_id || ''] = (porCat[l.categoria_id || ''] || 0) + Number(l.valor);
+  const max = Math.max(0, ...Object.values(porCat));
+  const barras = Object.entries(porCat).sort((a, b) => b[1] - a[1]).map(([id, v]) => {
+    const c = cat(id);
+    return `<div style="margin-bottom:8px"><div class="sec-tit"><span>${esc(c?.nome || 'Sem categoria')}</span><b>${dinheiro(v)}</b></div>
+      <div class="barra"><div style="width:${max ? Math.max(4, v / max * 100) : 0}%;background:${c?.cor || '#94a3b8'}"></div></div></div>`;
+  }).join('');
+  casca('Caixa', `
+    <div class="kpis">
+      <div class="kpi"><div class="rot">Entrou</div><div class="val pos">${dinheiro(entradas)}</div></div>
+      <div class="kpi"><div class="rot">Saiu</div><div class="val neg">${dinheiro(saidas)}</div></div>
+      <div class="kpi saldo"><div class="rot">Saldo</div><div class="val ${entradas - saidas >= 0 ? 'pos' : 'neg'}">${dinheiro(entradas - saidas)}</div></div>
+    </div>
+    <div class="chips" style="margin-bottom:12px">
+      ${[['todos', 'Tudo'], ['entrada', 'Entrou'], ['saida', 'Saiu']].map(([id, rot]) =>
+        `<button type="button" class="chip ${st.filtro === id ? 'on' : ''}" data-filtro="${id}">${rot}</button>`).join('')}
+    </div>
+    <div class="card">
+      ${vis.map(l => `<div class="linha clicavel" data-l="${l.id}">
+        <span class="bolinha" style="background:${cat(l.categoria_id)?.cor || '#94a3b8'}"></span>
+        <div class="info"><div class="tit">${esc(l.descricao)}</div>
+          <div class="sub">${esc(nomeDia(l.data))} · ${esc(formaNome(l.forma))}</div></div>
+        <div class="valor ${l.tipo === 'entrada' ? 'pos' : 'neg'}">${l.tipo === 'saida' ? '−' : ''}${dinheiro(l.valor)}</div>
+      </div>`).join('') || '<div class="vazio">Nada neste mês.</div>'}
+    </div>
+    ${barras ? `<div class="card"><h2>Para onde saiu</h2>${barras}</div>` : ''}
+    <div class="acoes">
+      <button type="button" class="botao" id="b-ent">Entrou</button>
+      <button type="button" class="botao sec" id="b-sai">Saiu</button>
+    </div>`, true);
+  $$('[data-filtro]').forEach(b => b.onclick = () => { st.filtro = b.dataset.filtro; render(); });
+  $$('[data-l]').forEach(el => el.onclick = () => abrirLancamento(lancs.find(l => l.id === el.dataset.l)));
+  $('#b-ent').onclick = () => abrirLancamento(null, 'entrada');
+  $('#b-sai').onclick = () => abrirLancamento(null, 'saida');
+}
+
+function abrirLancamento(atual, tipoInicial) {
+  const o = {
+    tipo: atual?.tipo || tipoInicial || 'saida',
+    descricao: atual?.descricao || '',
+    valor: atual?.valor ?? '',
+    data: dia(atual?.data) || hojeISO(),
+    forma: atual?.forma || 'pix',
+    categoria_id: atual?.categoria_id || null
+  };
+  const desenharCats = m => {
+    const cats = st.cats.filter(c => c.tipo === o.tipo);
+    if (!cats.some(c => c.id === o.categoria_id)) o.categoria_id = cats[0]?.id || null;
+    $('#cats', m).innerHTML = chips(cats.map(c => [c.id, c.nome]), o.categoria_id, 'cat');
+    $$('[data-cat]', m).forEach(b => b.onclick = () => {
+      o.categoria_id = b.dataset.cat;
+      desenharCats(m);
+    });
+  };
+  abrirModal(atual ? 'Lançamento' : (o.tipo === 'entrada' ? 'Entrou' : 'Saiu'), `
+    <form id="mf">
+      <div class="chips" style="margin-bottom:14px" id="tipos">
+        <button type="button" class="chip ${o.tipo === 'entrada' ? 'on' : ''}" data-tipo="entrada">Entrou</button>
+        <button type="button" class="chip ${o.tipo === 'saida' ? 'on' : ''}" data-tipo="saida">Saiu</button>
+      </div>
+      <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" required value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
+      <label class="campo"><span>Descrição</span><input name="descricao" maxlength="80" value="${esc(o.descricao)}" placeholder="Ex.: shampoo"></label>
+      <label class="campo"><span>Data</span><input name="data" type="date" required value="${esc(o.data)}"></label>
+      <div class="campo"><span class="rotulo">Categoria</span><div class="chips" id="cats"></div></div>
+      <div class="campo"><span class="rotulo">Pagamento</span><div class="chips" id="formas">${chips(FORMAS, o.forma, 'forma')}</div></div>
+      <button class="botao bloco">Salvar</button>
+    </form>
+    ${atual ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir</button>' : ''}`, (m, fechar) => {
+    desenharCats(m);
+    $$('[data-tipo]', m).forEach(b => b.onclick = () => {
+      o.tipo = b.dataset.tipo;
+      $$('[data-tipo]', m).forEach(c => c.classList.toggle('on', c === b));
+      desenharCats(m);
+    });
+    $$('[data-forma]', m).forEach(b => b.onclick = () => {
+      o.forma = b.dataset.forma;
+      $$('[data-forma]', m).forEach(c => c.classList.toggle('on', c === b));
+    });
+    $('#mf', m).onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const valor = lerValor(fd.get('valor'));
+      if (!valor || valor <= 0) return toast('Escreva um valor.');
+      let descricao = String(fd.get('descricao') || '').trim();
+      if (!descricao) descricao = cat(o.categoria_id)?.nome || (o.tipo === 'entrada' ? 'Entrada' : 'Saída');
+      const btn = $('button.botao.bloco', e.target);
+      btn.disabled = true;
+      const dados = { tipo: o.tipo, data: fd.get('data'), descricao, categoria_id: o.categoria_id, valor, forma: o.forma };
+      try {
+        await tentar(() => atual ? db.update('lancamentos', atual.id, dados) : db.insert('lancamentos', [dados]));
+      } catch { btn.disabled = false; return; }
+      fechar();
+      toast('Salvo no caixa');
+      render();
+    };
+    const exc = $('#b-exc', m);
+    if (exc) exc.onclick = async () => {
+      if (!await confirmar('Excluir este lançamento?')) return;
+      await tentar(() => db.remove('lancamentos', { eq: { id: atual.id } }), 'Não foi possível excluir');
+      fechar();
+      render();
+    };
+  });
+}
+
+async function telaClientes(seq) {
+  const clientes = await db.list('clientes');
+  if (seq !== renderSeq) return;
+  clientes.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  casca('Clientes', `
+    <div class="card">
+      ${clientes.map(c => `<div class="linha clicavel" data-c="${c.id}">
+        <div class="info"><div class="tit">${esc(c.nome)}</div>
+          <div class="sub">${esc([c.telefone, c.carro].filter(Boolean).join(' · ') || 'Sem telefone')}</div></div>
+      </div>`).join('') || '<div class="vazio">Nenhum cliente ainda. Ao marcar um horário, o nome entra aqui.</div>'}
+    </div>
+    <button type="button" class="botao bloco" id="b-novo">Novo cliente</button>`);
+  $('#b-novo').onclick = () => abrirCliente(null);
+  $$('[data-c]').forEach(el => el.onclick = () => abrirCliente(clientes.find(c => c.id === el.dataset.c)));
+}
+
+function abrirCliente(atual) {
+  abrirModal(atual ? 'Cliente' : 'Novo cliente', `
+    <form id="mf" autocomplete="off">
+      <label class="campo"><span>Nome</span><input name="nome" required maxlength="80" value="${esc(atual?.nome || '')}"></label>
+      <label class="campo"><span>Telefone com DDD</span><input name="telefone" type="tel" value="${esc(atual?.telefone || '')}" placeholder="11999998888"></label>
+      <label class="campo"><span>Carro</span><input name="carro" maxlength="60" value="${esc(atual?.carro || '')}"></label>
+      <button class="botao bloco">Salvar</button>
+    </form>
+    ${atual ? '<button type="button" class="botao bloco" id="b-hora" style="margin-top:8px">Marcar horário</button><button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir cliente</button>' : ''}`,
+  (m, fechar) => {
+    $('#mf', m).onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const dados = { nome: String(fd.get('nome')).trim(), telefone: String(fd.get('telefone') || '').trim(), carro: String(fd.get('carro') || '').trim() };
+      if (!dados.nome) return;
+      try { await tentar(() => atual ? db.update('clientes', atual.id, dados) : db.insert('clientes', [dados])); }
+      catch { return; }
+      fechar();
+      toast('Cliente salvo');
+      render();
+    };
+    const hora = $('#b-hora', m);
+    if (hora) hora.onclick = () => { fechar(); abrirAgendamento({ nome: atual.nome, telefone: atual.telefone, carro: atual.carro, servico: SERVICOS[0], forma: 'pix', status: 'marcado' }); };
+    const exc = $('#b-exc', m);
+    if (exc) exc.onclick = async () => {
+      if (!await confirmar('Excluir este cliente?')) return;
+      await tentar(() => db.remove('clientes', { eq: { id: atual.id } }), 'Não foi possível excluir');
+      fechar();
+      render();
+    };
+  });
+}
+
+iniciar();
