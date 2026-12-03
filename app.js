@@ -8,7 +8,9 @@ const st = {
   cats: [],
   avisoVisto: false,
   filtro: 'todos',
-  passados: false
+  passados: false,
+  vistaClientes: 'lista',
+  ano: new Date().getFullYear()
 };
 const app = document.getElementById('app');
 let renderSeq = 0;
@@ -506,19 +508,69 @@ function abrirLancamento(atual, tipoInicial) {
   });
 }
 
+function rankingAno(clientes, ags, ano) {
+  const feitos = ags.filter(a => a.status === 'feito' && String(a.data).slice(0, 4) === String(ano));
+  const mapa = new Map();
+  for (const a of feitos) {
+    const chave = a.cliente_id || ('nome:' + String(a.nome || '').toLocaleLowerCase('pt-BR'));
+    let item = mapa.get(chave);
+    if (!item) {
+      const c = clientes.find(x => x.id === a.cliente_id);
+      item = { id: c?.id || null, nome: c?.nome || a.nome, carro: c?.carro || a.carro || '', n: 0, valor: 0 };
+      mapa.set(chave, item);
+    }
+    item.n += 1;
+    item.valor += Number(a.valor) || 0;
+  }
+  const lista = [...mapa.values()].sort((a, b) => b.n - a.n || b.valor - a.valor || a.nome.localeCompare(b.nome, 'pt-BR'));
+  let lugar = 0, visto = 0, anterior = null;
+  for (const p of lista) {
+    visto += 1;
+    if (anterior !== p.n) lugar = visto;
+    anterior = p.n;
+    p.lugar = lugar;
+  }
+  return lista;
+}
+
 async function telaClientes(seq) {
-  const clientes = await db.list('clientes');
+  const [clientes, ags] = await Promise.all([db.list('clientes'), db.list('agendamentos')]);
   if (seq !== renderSeq) return;
   clientes.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-  casca('Clientes', `
+  const ranking = rankingAno(clientes, ags, st.ano);
+  const lista = `
     <div class="card">
       ${clientes.map(c => `<div class="linha clicavel" data-c="${c.id}">
         <div class="info"><div class="tit">${esc(c.nome)}</div>
           <div class="sub">${esc([c.telefone, c.carro].filter(Boolean).join(' · ') || 'Sem telefone')}</div></div>
       </div>`).join('') || '<div class="vazio">Nenhum cliente ainda. Ao marcar um horário, o nome entra aqui.</div>'}
     </div>
-    <button type="button" class="botao bloco" id="b-novo">Novo cliente</button>`);
-  $('#b-novo').onclick = () => abrirCliente(null);
+    <button type="button" class="botao bloco" id="b-novo">Novo cliente</button>`;
+  const rank = `
+    <div class="mes-sel" style="margin-bottom:12px">
+      <button type="button" class="icone-btn" data-ano="-1" aria-label="Ano anterior">${IC.esq}</button>
+      <span>${st.ano}</span>
+      <button type="button" class="icone-btn" data-ano="1" aria-label="Próximo ano">${IC.dir}</button>
+    </div>
+    <p class="dica">Quem lavou mais vezes. Só entra horário marcado como Feito.</p>
+    <div class="card">
+      ${ranking.map(p => `<div class="linha ${p.id ? 'clicavel' : ''}" ${p.id ? `data-c="${p.id}"` : ''}>
+        <div class="hora">${p.lugar}</div>
+        <div class="info"><div class="tit">${esc(p.nome)}</div>
+          <div class="sub">${esc(p.carro || 'Sem carro')} · ${dinheiro(p.valor)}</div></div>
+        <div class="valor">${p.n} ${p.n === 1 ? 'vez' : 'vezes'}</div>
+      </div>`).join('') || '<div class="vazio">Nenhuma lavagem feita neste ano.</div>'}
+    </div>`;
+  casca('Clientes', `
+    <div class="chips" style="margin-bottom:12px">
+      <button type="button" class="chip ${st.vistaClientes === 'lista' ? 'on' : ''}" data-vista="lista">Lista</button>
+      <button type="button" class="chip ${st.vistaClientes === 'ranking' ? 'on' : ''}" data-vista="ranking">Ranking</button>
+    </div>
+    ${st.vistaClientes === 'ranking' ? rank : lista}`);
+  $$('[data-vista]').forEach(b => b.onclick = () => { st.vistaClientes = b.dataset.vista; render(); });
+  $$('[data-ano]').forEach(b => b.onclick = () => { st.ano += Number(b.dataset.ano); render(); });
+  const novo = $('#b-novo');
+  if (novo) novo.onclick = () => abrirCliente(null);
   $$('[data-c]').forEach(el => el.onclick = () => abrirCliente(clientes.find(c => c.id === el.dataset.c)));
 }
 
