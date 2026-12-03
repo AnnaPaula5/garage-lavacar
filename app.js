@@ -10,12 +10,13 @@ const st = {
   filtro: 'todos',
   passados: false,
   vistaClientes: 'lista',
-  ano: new Date().getFullYear()
+  ano: new Date().getFullYear(),
+  rankTipo: 'feito'
 };
 const app = document.getElementById('app');
 let renderSeq = 0;
 
-const SERVICOS = ['Lavagem simples', 'Lavagem completa', 'Cera', 'Higienização', 'Polimento', 'Motor'];
+const PADRAO_SERVICOS = ['Lavagem simples', 'Lavagem completa', 'Cera', 'Higienização', 'Polimento', 'Motor'];
 const FORMAS = [['pix', 'Pix'], ['dinheiro', 'Dinheiro'], ['debito', 'Débito'], ['cartao', 'Cartão']];
 const STATUS = {
   marcado: 'Marcado',
@@ -184,7 +185,7 @@ function linhaAg(a, comConcluir) {
     <div class="hora">${esc(horaCurta(a.hora))}</div>
     <div class="info">
       <div class="tit">${esc(a.nome)}</div>
-      <div class="sub">${esc(a.servico)}${a.carro ? ' · ' + esc(a.carro) : ''}${a.valor ? ' · ' + dinheiro(a.valor) : ''}</div>
+      <div class="sub">${esc(a.servico)}${a.carro ? ' · ' + esc(a.carro) : ''}${a.valor ? ' · ' + dinheiro(a.valor) : ''}${a.aviso_em ? ' · Avisado' : ''}</div>
     </div>
     ${acao}
   </div>`;
@@ -245,8 +246,8 @@ function mostrarAvisos(lista) {
       <p class="dica">Toque em WhatsApp, confira a mensagem e envie.</p>
       ${itens.map(a => `<div class="linha" data-id="${a.id}">
         <div class="info"><div class="tit">${esc(horaCurta(a.hora))} · ${esc(a.nome)}</div>
-          <div class="sub">${esc(a.servico)}${a.telefone ? '' : ' · sem telefone'}</div></div>
-        <button type="button" class="botao pq wa" data-wa="${a.id}" ${a.telefone ? '' : 'disabled'}>WhatsApp</button>
+          <div class="sub">${esc(a.servico)}${a.aviso_em ? ' · Avisado' : ''}${a.telefone ? '' : ' · sem telefone'}</div></div>
+        <button type="button" class="botao pq ${a.aviso_em ? 'sec' : 'wa'}" data-wa="${a.id}" ${a.telefone ? '' : 'disabled'}>${a.aviso_em ? 'Avisado' : 'WhatsApp'}</button>
       </div>`).join('') || '<div class="vazio">Ninguém pendente.</div>'}
       <button type="button" class="botao sec bloco" id="b-fechar" style="margin-top:12px">Fechar</button>
     </div>`;
@@ -258,7 +259,10 @@ function mostrarAvisos(lista) {
       window.open(link, '_blank', 'noopener');
       await tentar(() => db.update('agendamentos', a.id, { aviso_em: new Date().toISOString() }));
       a.aviso_em = new Date().toISOString();
-      toast('WhatsApp aberto');
+      b.textContent = 'Avisado';
+      b.classList.remove('wa');
+      b.classList.add('sec');
+      toast('Avisado');
       render();
     });
   };
@@ -303,7 +307,88 @@ function chips(opcoes, atual, attr) {
   }).join('');
 }
 
+async function garantirServicos() {
+  try {
+    let lista = await db.list('servicos');
+    if (!lista.length) lista = await db.insert('servicos', PADRAO_SERVICOS.map(nome => ({ nome, preco: null, ativo: true })));
+    return lista.filter(s => s.ativo !== false).sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+  } catch (e) {
+    const m = String(e.message || e);
+    toast(/servicos|schema cache|relation|does not exist/i.test(m)
+      ? 'Para cadastrar serviços novos, cole o SQL no Supabase e clique em Run.'
+      : m);
+    if (/servicos|schema cache|relation|does not exist/i.test(m)) {
+      return PADRAO_SERVICOS.map(nome => ({ id: null, nome, preco: null, ativo: true }));
+    }
+    return null;
+  }
+}
+function somaPrecos(nomes, lista) {
+  let tem = false, total = 0;
+  for (const n of nomes) {
+    const s = lista.find(x => x.nome === n);
+    if (s && s.preco != null && s.preco !== '' && !isNaN(Number(s.preco))) { tem = true; total += Number(s.preco); }
+  }
+  return tem ? Math.round(total * 100) / 100 : null;
+}
+function escolhidosDe(texto) {
+  const bruto = String(texto || '').trim();
+  if (!bruto) return [];
+  return bruto.split(' · ').map(s => s.trim()).filter(Boolean);
+}
+
+function abrirCadastroServicos(lista, aoSalvar) {
+  abrirModal('Serviços', `
+    <p class="dica">O preço é opcional. Pode deixar em branco.</p>
+    ${lista.filter(s => s.id).map(s => `<label class="campo"><span>${esc(s.nome)}</span>
+      <input data-id="${s.id}" inputmode="decimal" value="${esc(valorParaCampo(s.preco))}" placeholder="Preço opcional"></label>`).join('')
+      || '<p class="dica">Os serviços fixos aparecem no horário. O cadastro novo precisa do SQL no Supabase.</p>'}
+    <label class="campo"><span>Novo serviço</span><input id="novo-nome" maxlength="40" placeholder="Ex.: Banco de couro"></label>
+    <label class="campo"><span>Preço do novo</span><input id="novo-preco" inputmode="decimal" placeholder="Opcional"></label>
+    <button type="button" class="botao bloco" id="b-salvar-serv">Salvar</button>`, (m, fechar) => {
+    $('#b-salvar-serv', m).onclick = async () => {
+      const nome = $('#novo-nome', m).value.trim();
+      const precoTxt = $('#novo-preco', m).value.trim();
+      if (nome && lista.some(s => s.nome.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'))) return toast('Esse serviço já existe.');
+      let precoNovo = null;
+      if (precoTxt) {
+        precoNovo = lerValor(precoTxt);
+        if (isNaN(precoNovo) || precoNovo < 0) return toast('Preço inválido.');
+      }
+      for (const inp of $$('[data-id]', m)) {
+        const txt = inp.value.trim();
+        if (!txt) continue;
+        const p = lerValor(txt);
+        if (isNaN(p) || p < 0) return toast('Preço inválido.');
+      }
+      let criado = null;
+      try {
+        await tentar(async () => {
+          for (const inp of $$('[data-id]', m)) {
+            const txt = inp.value.trim();
+            const p = txt ? lerValor(txt) : null;
+            const s = lista.find(x => x.id === inp.dataset.id);
+            const igual = (s.preco == null && p == null) || (s.preco != null && Number(s.preco) === p);
+            if (!s || igual) continue;
+            Object.assign(s, await db.update('servicos', s.id, { preco: p }));
+          }
+          if (nome) {
+            criado = (await db.insert('servicos', [{ nome, preco: precoNovo, ativo: true }]))[0];
+            lista.push(criado);
+            lista.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+          }
+        });
+      } catch { return; }
+      fechar();
+      aoSalvar(criado?.nome || null);
+      toast('Serviços salvos');
+    };
+  });
+}
+
 async function abrirAgendamento(atual) {
+  const servicos = await garantirServicos();
+  if (!servicos) return;
   const existente = atual?.id ? atual : null;
   const clientes = await db.list('clientes');
   clientes.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
@@ -313,10 +398,12 @@ async function abrirAgendamento(atual) {
     carro: atual?.carro || '',
     data: dia(atual?.data) || hojeISO(),
     hora: horaCurta(atual?.hora) || '08:00',
-    servico: atual?.servico || SERVICOS[0],
+    escolhidos: escolhidosDe(atual?.servico, servicos),
     valor: atual?.valor ?? '',
-    status: atual?.status || 'marcado'
+    status: atual?.status || 'marcado',
+    auto: null
   };
+  o.auto = somaPrecos(o.escolhidos, servicos);
   abrirModal(existente ? 'Horário' : 'Novo horário', `
     <form id="mf" autocomplete="off">
       ${clientes.length ? `<div class="campo"><span class="rotulo">Cliente já cadastrado</span><div class="chips">${
@@ -327,7 +414,8 @@ async function abrirAgendamento(atual) {
       <label class="campo"><span>Carro</span><input name="carro" maxlength="60" value="${esc(o.carro)}" placeholder="Ex.: Gol prata"></label>
       <label class="campo"><span>Data</span><input name="data" type="date" required value="${esc(o.data)}"></label>
       <label class="campo"><span>Hora</span><input name="hora" type="time" required value="${esc(o.hora)}"></label>
-      <div class="campo"><span class="rotulo">Serviço</span><div class="chips" id="servicos">${chips(SERVICOS, o.servico, 'serv')}</div></div>
+      <div class="campo"><span class="rotulo">Serviços</span><div class="chips" id="servicos"></div>
+        <p class="dica">Pode marcar mais de um. O + cadastra outro, com preço se quiser.</p></div>
       <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
       ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS).filter(([id]) => id !== 'feito'), o.status === 'feito' ? '' : o.status, 'st')}</div></div>
         ${pago(existente) ? `<p class="dica">Pago no ${esc(formaNome(existente.forma))}. Já entrou no caixa.</p>` : `<button type="button" class="botao bloco" id="b-conc">Concluir</button>
@@ -353,18 +441,46 @@ async function abrirAgendamento(atual) {
       $('[name=carro]', m).value = c.carro || '';
     });
     const liga = (sel, campo) => $$('[' + sel + ']', m).forEach(b => b.onclick = () => {
-      o[campo] = b.dataset[campo === 'servico' ? 'serv' : campo === 'forma' ? 'forma' : 'st'];
+      o[campo] = b.dataset[campo === 'forma' ? 'forma' : 'st'];
       b.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
     });
-    liga('data-serv', 'servico');
+    const desenharServicos = () => {
+      $('#servicos', m).innerHTML = servicos.map((s, i) => {
+        const tem = s.preco != null && s.preco !== '' && !isNaN(Number(s.preco));
+        const rot = tem ? `${s.nome} · ${dinheiro(s.preco)}` : s.nome;
+        return `<button type="button" class="chip ${o.escolhidos.includes(s.nome) ? 'on' : ''}" data-i="${i}">${esc(rot)}</button>`;
+      }).join('') + '<button type="button" class="chip" id="b-mais-serv">+</button>';
+      $$('[data-i]', m).forEach(b => b.onclick = () => {
+        const nome = servicos[Number(b.dataset.i)].nome;
+        o.escolhidos = o.escolhidos.includes(nome) ? o.escolhidos.filter(n => n !== nome) : o.escolhidos.concat(nome);
+        const campo = $('[name=valor]', m);
+        const digitado = campo.value.trim() === '' ? null : lerValor(campo.value);
+        const soma = somaPrecos(o.escolhidos, servicos);
+        if (digitado == null || digitado === o.auto) campo.value = soma != null ? valorParaCampo(soma) : '';
+        o.auto = soma;
+        desenharServicos();
+      });
+      $('#b-mais-serv', m).onclick = () => abrirCadastroServicos(servicos, novo => {
+        if (novo && !o.escolhidos.includes(novo)) o.escolhidos = o.escolhidos.concat(novo);
+        const campo = $('[name=valor]', m);
+        const digitado = campo && campo.value.trim() !== '' ? lerValor(campo.value) : null;
+        const soma = somaPrecos(o.escolhidos, servicos);
+        if (campo && (digitado == null || digitado === o.auto)) campo.value = soma != null ? valorParaCampo(soma) : '';
+        o.auto = soma;
+        desenharServicos();
+      });
+    };
+    desenharServicos();
     liga('data-st', 'status');
     const gravar = async () => {
+      if (!o.escolhidos.length) { toast('Escolha pelo menos um serviço.'); return null; }
       const cliente = await garantirCliente(clientes, o);
       const dados = {
         cliente_id: cliente?.id || null, nome: o.nome, telefone: o.telefone, carro: o.carro,
-        data: o.data, hora: o.hora, servico: o.servico, valor: o.valor,
+        data: o.data, hora: o.hora, servico: o.escolhidos.join(' · '), valor: o.valor,
         status: o.status === 'feito' ? (existente?.status || 'marcado') : (o.status || 'marcado')
       };
+      if (!dados.servico) return null;
       if (existente) return db.update('agendamentos', existente.id, dados);
       return (await db.insert('agendamentos', [dados]))[0];
     };
@@ -374,6 +490,7 @@ async function abrirAgendamento(atual) {
       if (!(o.valor > 0)) return toast('Escreva o valor.');
       let salvo;
       try { salvo = await tentar(gravar); } catch { return; }
+      if (!salvo) return;
       fechar();
       abrirConcluir(salvo);
     };
@@ -381,11 +498,14 @@ async function abrirAgendamento(atual) {
       e.preventDefault();
       ler();
       if (!o.nome) return toast('Escreva o nome.');
+      if (!o.escolhidos.length) return toast('Escolha pelo menos um serviço.');
       if (o.valor != null && (isNaN(o.valor) || o.valor < 0)) return toast('Valor inválido.');
       const btn = $('button.botao.sec', e.target);
       btn.disabled = true;
-      try { await tentar(gravar); }
+      let salvo;
+      try { salvo = await tentar(gravar); }
       catch { btn.disabled = false; return; }
+      if (!salvo) { btn.disabled = false; return; }
       fechar();
       toast('Horário salvo');
       render();
@@ -572,27 +692,32 @@ function abrirLancamento(atual, tipoInicial) {
   });
 }
 
-function rankingAno(clientes, ags, ano) {
-  const feitos = ags.filter(a => a.status === 'feito' && String(a.data).slice(0, 4) === String(ano));
+function rankingAno(clientes, ags, ano, tipo) {
+  const doAno = ags.filter(a => String(a.data).slice(0, 4) === String(ano));
   const mapa = new Map();
-  for (const a of feitos) {
+  for (const a of doAno) {
     const chave = a.cliente_id || ('nome:' + String(a.nome || '').toLocaleLowerCase('pt-BR'));
     let item = mapa.get(chave);
     if (!item) {
       const c = clientes.find(x => x.id === a.cliente_id);
-      item = { id: c?.id || null, nome: c?.nome || a.nome, carro: c?.carro || a.carro || '', n: 0, valor: 0 };
+      item = { id: c?.id || null, nome: c?.nome || a.nome, carro: c?.carro || a.carro || '', feito: 0, cancelado: 0, faltou: 0, manteve: 0, valor: 0 };
       mapa.set(chave, item);
     }
-    item.n += 1;
-    item.valor += Number(a.valor) || 0;
+    if (a.status === 'feito') { item.feito += 1; item.valor += Number(a.valor) || 0; item.manteve += 1; }
+    else if (a.status === 'cancelado') item.cancelado += 1;
+    else if (a.status === 'faltou') { item.faltou += 1; item.manteve += 1; }
+    else item.manteve += 1;
   }
-  const lista = [...mapa.values()].sort((a, b) => b.n - a.n || b.valor - a.valor || a.nome.localeCompare(b.nome, 'pt-BR'));
+  const chaveOrdem = tipo === 'manteve' ? 'manteve' : tipo;
+  const lista = [...mapa.values()].filter(p => p[chaveOrdem] > 0)
+    .sort((a, b) => b[chaveOrdem] - a[chaveOrdem] || a.nome.localeCompare(b.nome, 'pt-BR'));
   let lugar = 0, visto = 0, anterior = null;
   for (const p of lista) {
     visto += 1;
-    if (anterior !== p.n) lugar = visto;
-    anterior = p.n;
+    if (anterior !== p[chaveOrdem]) lugar = visto;
+    anterior = p[chaveOrdem];
     p.lugar = lugar;
+    p.n = p[chaveOrdem];
   }
   return lista;
 }
@@ -601,7 +726,8 @@ async function telaClientes(seq) {
   const [clientes, ags] = await Promise.all([db.list('clientes'), db.list('agendamentos')]);
   if (seq !== renderSeq) return;
   clientes.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
-  const ranking = rankingAno(clientes, ags, st.ano);
+  const ranking = rankingAno(clientes, ags, st.ano, st.rankTipo);
+  const tipos = [['feito', 'Lavou'], ['manteve', 'Não desmarcou'], ['cancelado', 'Desmarcou'], ['faltou', 'Faltou']];
   const lista = `
     <div class="card">
       ${clientes.map(c => `<div class="linha clicavel" data-c="${c.id}">
@@ -616,14 +742,17 @@ async function telaClientes(seq) {
       <span>${st.ano}</span>
       <button type="button" class="icone-btn" data-ano="1" aria-label="Próximo ano">${IC.dir}</button>
     </div>
-    <p class="dica">Quem lavou mais vezes. Só entra horário marcado como Feito.</p>
+    <p class="dica">Por cliente, neste ano. Não desmarcou é quem marcou e o horário seguiu.</p>
+    <div class="chips" style="margin-bottom:12px">
+      ${tipos.map(([id, rot]) => `<button type="button" class="chip ${st.rankTipo === id ? 'on' : ''}" data-rank="${id}">${rot}</button>`).join('')}
+    </div>
     <div class="card">
       ${ranking.map(p => `<div class="linha ${p.id ? 'clicavel' : ''}" ${p.id ? `data-c="${p.id}"` : ''}>
         <div class="hora">${p.lugar}</div>
         <div class="info"><div class="tit">${esc(p.nome)}</div>
-          <div class="sub">${esc(p.carro || 'Sem carro')} · ${dinheiro(p.valor)}</div></div>
+          <div class="sub">${p.feito} lavou · ${p.cancelado} desmarcou · ${p.faltou} faltou</div></div>
         <div class="valor">${p.n} ${p.n === 1 ? 'vez' : 'vezes'}</div>
-      </div>`).join('') || '<div class="vazio">Nenhuma lavagem feita neste ano.</div>'}
+      </div>`).join('') || '<div class="vazio">Ninguém nesta lista neste ano.</div>'}
     </div>`;
   casca('Clientes', `
     <div class="chips" style="margin-bottom:12px">
@@ -633,6 +762,7 @@ async function telaClientes(seq) {
     ${st.vistaClientes === 'ranking' ? rank : lista}`);
   $$('[data-vista]').forEach(b => b.onclick = () => { st.vistaClientes = b.dataset.vista; render(); });
   $$('[data-ano]').forEach(b => b.onclick = () => { st.ano += Number(b.dataset.ano); render(); });
+  $$('[data-rank]').forEach(b => b.onclick = () => { st.rankTipo = b.dataset.rank; render(); });
   const novo = $('#b-novo');
   if (novo) novo.onclick = () => abrirCliente(null);
   $$('[data-c]').forEach(el => el.onclick = () => abrirCliente(clientes.find(c => c.id === el.dataset.c)));
@@ -660,7 +790,7 @@ function abrirCliente(atual) {
       render();
     };
     const hora = $('#b-hora', m);
-    if (hora) hora.onclick = () => { fechar(); abrirAgendamento({ nome: atual.nome, telefone: atual.telefone, carro: atual.carro, servico: SERVICOS[0], forma: 'pix', status: 'marcado' }); };
+    if (hora) hora.onclick = () => { fechar(); abrirAgendamento({ nome: atual.nome, telefone: atual.telefone, carro: atual.carro, status: 'marcado' }); };
     const exc = $('#b-exc', m);
     if (exc) exc.onclick = async () => {
       if (!await confirmar('Excluir este cliente?')) return;
