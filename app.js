@@ -338,18 +338,23 @@ function escolhidosDe(texto) {
 }
 
 function abrirCadastroServicos(lista, aoSalvar) {
+  const atuais = lista.filter(s => s.id);
   abrirModal('Serviços', `
-    <p class="dica">O preço é opcional. Pode deixar em branco.</p>
-    ${lista.filter(s => s.id).map(s => `<label class="campo"><span>${esc(s.nome)}</span>
-      <input data-id="${s.id}" inputmode="decimal" value="${esc(valorParaCampo(s.preco))}" placeholder="Preço opcional"></label>`).join('')
-      || '<p class="dica">Os serviços fixos aparecem no horário. O cadastro novo precisa do SQL no Supabase.</p>'}
+    <p class="dica">Coloque o preço nos que já existem. Pode mudar o nome. O preço pode ficar em branco.</p>
+    ${atuais.map(s => `<label class="campo"><span>Já cadastrado</span>
+      <input data-nome="${s.id}" maxlength="40" value="${esc(s.nome)}">
+      <input data-id="${s.id}" inputmode="decimal" value="${esc(valorParaCampo(s.preco))}" placeholder="Preço, ex.: 40" style="margin-top:6px"></label>`).join('')}
     <label class="campo"><span>Novo serviço</span><input id="novo-nome" maxlength="40" placeholder="Ex.: Banco de couro"></label>
     <label class="campo"><span>Preço do novo</span><input id="novo-preco" inputmode="decimal" placeholder="Opcional"></label>
     <button type="button" class="botao bloco" id="b-salvar-serv">Salvar</button>`, (m, fechar) => {
     $('#b-salvar-serv', m).onclick = async () => {
       const nome = $('#novo-nome', m).value.trim();
       const precoTxt = $('#novo-preco', m).value.trim();
-      if (nome && lista.some(s => s.nome.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'))) return toast('Esse serviço já existe.');
+      const nomes = $$('[data-nome]', m).map(inp => inp.value.trim());
+      if (nomes.some(n => !n)) return toast('O serviço precisa de um nome.');
+      if (nome && [...nomes, ...lista.filter(s => !s.id).map(s => s.nome)].some(n => n.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'))) return toast('Esse serviço já existe.');
+      const repetido = nomes.map(n => n.toLocaleLowerCase('pt-BR')).filter((n, i, arr) => arr.indexOf(n) !== i);
+      if (repetido.length) return toast('Tem dois serviços com o mesmo nome.');
       let precoNovo = null;
       if (precoTxt) {
         precoNovo = lerValor(precoTxt);
@@ -361,16 +366,22 @@ function abrirCadastroServicos(lista, aoSalvar) {
         const p = lerValor(txt);
         if (isNaN(p) || p < 0) return toast('Preço inválido.');
       }
+      const trocas = {};
       let criado = null;
       try {
         await tentar(async () => {
-          for (const inp of $$('[data-id]', m)) {
-            const txt = inp.value.trim();
+          for (const inp of $$('[data-nome]', m)) {
+            const s = lista.find(x => String(x.id) === inp.dataset.nome);
+            const novoNome = inp.value.trim();
+            const precoInp = $(`[data-id="${inp.dataset.nome}"]`, m);
+            const txt = precoInp ? precoInp.value.trim() : '';
             const p = txt ? lerValor(txt) : null;
-            const s = lista.find(x => x.id === inp.dataset.id);
-            const igual = (s.preco == null && p == null) || (s.preco != null && Number(s.preco) === p);
-            if (!s || igual) continue;
-            Object.assign(s, await db.update('servicos', s.id, { preco: p }));
+            if (!s) continue;
+            const mesmoNome = s.nome === novoNome;
+            const mesmoPreco = (s.preco == null && p == null) || (s.preco != null && Number(s.preco) === p);
+            if (mesmoNome && mesmoPreco) continue;
+            if (!mesmoNome) trocas[s.nome] = novoNome;
+            Object.assign(s, await db.update('servicos', s.id, { nome: novoNome, preco: p }));
           }
           if (nome) {
             criado = (await db.insert('servicos', [{ nome, preco: precoNovo, ativo: true }]))[0];
@@ -380,7 +391,7 @@ function abrirCadastroServicos(lista, aoSalvar) {
         });
       } catch { return; }
       fechar();
-      aoSalvar(criado?.nome || null);
+      aoSalvar(criado?.nome || null, trocas);
       toast('Serviços salvos');
     };
   });
@@ -415,7 +426,7 @@ async function abrirAgendamento(atual) {
       <label class="campo"><span>Data</span><input name="data" type="date" required value="${esc(o.data)}"></label>
       <label class="campo"><span>Hora</span><input name="hora" type="time" required value="${esc(o.hora)}"></label>
       <div class="campo"><span class="rotulo">Serviços</span><div class="chips" id="servicos"></div>
-        <p class="dica">Pode marcar mais de um. O + cadastra outro, com preço se quiser.</p></div>
+        <p class="dica">Pode marcar mais de um. Em Preços dá para colocar o valor nos que já existem.</p></div>
       <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
       ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS).filter(([id]) => id !== 'feito'), o.status === 'feito' ? '' : o.status, 'st')}</div></div>
         ${pago(existente) ? `<p class="dica">Pago no ${esc(formaNome(existente.forma))}. Já entrou no caixa.</p>` : `<button type="button" class="botao bloco" id="b-conc">Concluir</button>
@@ -449,7 +460,7 @@ async function abrirAgendamento(atual) {
         const tem = s.preco != null && s.preco !== '' && !isNaN(Number(s.preco));
         const rot = tem ? `${s.nome} · ${dinheiro(s.preco)}` : s.nome;
         return `<button type="button" class="chip ${o.escolhidos.includes(s.nome) ? 'on' : ''}" data-i="${i}">${esc(rot)}</button>`;
-      }).join('') + '<button type="button" class="chip" id="b-mais-serv">+</button>';
+      }).join('') + '<button type="button" class="chip" id="b-mais-serv">Preços</button>';
       $$('[data-i]', m).forEach(b => b.onclick = () => {
         const nome = servicos[Number(b.dataset.i)].nome;
         o.escolhidos = o.escolhidos.includes(nome) ? o.escolhidos.filter(n => n !== nome) : o.escolhidos.concat(nome);
@@ -460,7 +471,8 @@ async function abrirAgendamento(atual) {
         o.auto = soma;
         desenharServicos();
       });
-      $('#b-mais-serv', m).onclick = () => abrirCadastroServicos(servicos, novo => {
+      $('#b-mais-serv', m).onclick = () => abrirCadastroServicos(servicos, (novo, trocas) => {
+        if (trocas) o.escolhidos = o.escolhidos.map(n => trocas[n] || n);
         if (novo && !o.escolhidos.includes(novo)) o.escolhidos = o.escolhidos.concat(novo);
         const campo = $('[name=valor]', m);
         const digitado = campo && campo.value.trim() !== '' ? lerValor(campo.value) : null;
