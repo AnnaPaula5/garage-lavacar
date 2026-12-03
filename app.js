@@ -561,7 +561,7 @@ function abrirConcluir(ag) {
   abrirModal('Recebeu', `
     <p><b>${esc(ag.nome)}</b> · ${esc(ag.servico)}</p>
     ${soPagamento ? '' : `<label class="campo"><span>Valor</span><input id="v-conc" inputmode="decimal" value="${esc(valorParaCampo(ag.valor))}" placeholder="0,00"></label>`}
-    <div class="campo"><span class="rotulo">Forma de pagamento</span><div class="chips">${chips(FORMAS, '', 'forma')}</div></div>
+    <div class="campo" style="margin-bottom:22px"><span class="rotulo">Forma de pagamento</span><div class="chips">${chips(FORMAS, '', 'forma')}</div></div>
     <button type="button" class="botao bloco" id="b-salvar-pag">Salvar</button>`, (m, fechar) => {
     const valorAtual = () => {
       const campo = $('#v-conc', m);

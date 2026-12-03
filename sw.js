@@ -1,4 +1,4 @@
-const CACHE = 'lava-jato-v8';
+const CACHE = 'lava-jato-v9';
 const ARQUIVOS = ['./', 'index.html', 'styles.css', 'config.js', 'app.js', 'db.js', 'util.js',
   'manifest.webmanifest', 'logo.png', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 
