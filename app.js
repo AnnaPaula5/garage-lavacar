@@ -50,10 +50,10 @@ const cat = id => st.cats.find(c => c.id === id);
 const dia = iso => String(iso || '').slice(0, 10);
 const formaNome = id => (FORMAS.find(([k]) => k === id) || [, 'Pix'])[1];
 
-function abrirModal(titulo, html, aoMontar) {
+function abrirModal(titulo, html, aoMontar, canto) {
   const fundo = document.createElement('div');
   fundo.className = 'modal-fundo';
-  fundo.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><h3>${esc(titulo)}</h3>${html}</div>`;
+  fundo.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><div class="modal-topo"><h3>${esc(titulo)}</h3>${canto || ''}</div>${html}</div>`;
   const fechar = () => fundo.remove();
   fundo.addEventListener('click', e => { if (e.target === fundo) fechar(); });
   document.body.appendChild(fundo);
@@ -430,7 +430,7 @@ async function abrirAgendamento(atual) {
       <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
       ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS).filter(([id]) => id !== 'feito'), o.status === 'feito' ? '' : o.status, 'st')}</div></div>
         ${pago(existente) ? `<p class="dica">Pago no ${esc(formaNome(existente.forma))}. Já entrou no caixa.</p>` : `<button type="button" class="botao bloco" id="b-conc">Concluir</button>
-        <p class="dica">Na conclusão escolhe como pagou e toca em Salvar.</p>`}` : '<p class="dica">O pagamento fica para o fim do serviço.</p>'}
+        <p class="dica">Escolhe como pagou e toca em Salvar. Receber depois fica no canto.</p>`}` : '<p class="dica">O pagamento fica para o fim do serviço.</p>'}
       <button class="botao sec bloco" style="margin-top:8px">Salvar</button>
     </form>
     ${existente ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir horário</button>' : ''}`, (m, fechar) => {
@@ -556,14 +556,17 @@ async function lancarDoAgendamento(ag, forma) {
 function abrirConcluir(ag) {
   if (!ag) return;
   let forma = '';
+  const jaPendente = pendente(ag);
+  const soPagamento = jaPendente && Number(ag.valor) > 0;
   abrirModal('Recebeu', `
     <p><b>${esc(ag.nome)}</b> · ${esc(ag.servico)}</p>
-    <label class="campo"><span>Valor</span><input id="v-conc" inputmode="decimal" value="${esc(valorParaCampo(ag.valor))}" placeholder="0,00"></label>
+    ${soPagamento ? '' : `<label class="campo"><span>Valor</span><input id="v-conc" inputmode="decimal" value="${esc(valorParaCampo(ag.valor))}" placeholder="0,00"></label>`}
     <div class="campo"><span class="rotulo">Forma de pagamento</span><div class="chips">${chips(FORMAS, '', 'forma')}</div></div>
-    <button type="button" class="botao bloco" id="b-salvar-pag">Salvar</button>
-    ${pendente(ag) ? '' : '<p class="dica" style="text-align:center;margin-top:14px"><button type="button" class="status st-pendente" id="b-pend" style="border:0;cursor:pointer">Deixar em A receber</button></p>'}`, (m, fechar) => {
+    <button type="button" class="botao bloco" id="b-salvar-pag">Salvar</button>`, (m, fechar) => {
     const valorAtual = () => {
-      const valor = lerValor($('#v-conc', m).value);
+      const campo = $('#v-conc', m);
+      if (!campo) return Number(ag.valor) > 0 ? Number(ag.valor) : 0;
+      const valor = lerValor(campo.value);
       if (!(valor > 0)) { toast('Escreva o valor.'); return 0; }
       ag.valor = valor;
       return valor;
@@ -594,10 +597,10 @@ function abrirConcluir(ag) {
       try { await tentar(() => db.update('agendamentos', ag.id, { status: 'feito', valor: ag.valor })); }
       catch { pend.disabled = false; return; }
       fechar();
-      toast('Ficou em A receber');
+      toast('Ficou para receber depois');
       render();
     };
-  });
+  }, jaPendente ? '' : '<button type="button" class="botao pq sec" id="b-pend">Receber depois</button>');
 }
 
 async function telaCaixa(seq) {

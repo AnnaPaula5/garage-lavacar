@@ -153,7 +153,9 @@ input:focus, select:focus { outline: 2px solid var(--primaria); outline-offset: 
 .modal-fundo { position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 40; display: flex; align-items: flex-end; justify-content: center; }
 .modal { background: var(--card); width: 100%; max-width: 520px; max-height: 92vh; overflow: auto;
   border-radius: 18px 18px 0 0; padding: 18px 16px calc(18px + env(safe-area-inset-bottom)); }
-.modal h3 { margin: 0 0 14px; }
+.modal-topo { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+.modal-topo h3 { margin: 0; }
+.modal-topo .botao { flex: none; }
 @media (min-width: 900px) { .modal-fundo { align-items: center; } .modal { border-radius: 18px; } }
 .barra { height: 8px; background: var(--bg); border-radius: 99px; overflow: hidden; margin-top: 5px; }
 .barra > div { height: 100%; border-radius: 99px; }
