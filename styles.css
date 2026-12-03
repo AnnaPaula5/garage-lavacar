@@ -116,12 +116,14 @@ input:focus, select:focus { outline: 2px solid var(--primaria); outline-offset: 
 .st-marcado { background: #ffedd5; color: #9a3412; }
 .st-confirmado { background: #dbeafe; color: #1e40af; }
 .st-feito { background: #dcfce7; color: #166534; }
+.st-pendente { background: #fef3c7; color: #92400e; }
 .st-faltou { background: #fee2e2; color: #991b1b; }
 .st-cancelado { background: #e7e5e4; color: #57534e; }
 @media (prefers-color-scheme: dark) {
   .st-marcado { background: #431407; color: #fdba74; }
   .st-confirmado { background: #1e3a8a; color: #bfdbfe; }
   .st-feito { background: #14532d; color: #bbf7d0; }
+  .st-pendente { background: #713f12; color: #fde68a; }
   .st-faltou { background: #7f1d1d; color: #fecaca; }
   .st-cancelado { background: #44403c; color: #d6d3d1; }
 }

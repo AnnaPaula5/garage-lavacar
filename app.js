@@ -169,14 +169,24 @@ async function render() {
   }
 }
 
-function linhaAg(a) {
+function pendente(a) { return a.status === 'feito' && !a.lancamento_id; }
+function pago(a) { return a.status === 'feito' && !!a.lancamento_id; }
+function selo(a) {
+  if (pendente(a)) return '<span class="status st-pendente">A receber</span>';
+  if (pago(a)) return `<span class="status st-feito">Pago${a.forma ? ' · ' + esc(formaNome(a.forma)) : ''}</span>`;
+  return `<span class="status st-${a.status}">${STATUS[a.status] || ''}</span>`;
+}
+function linhaAg(a, comConcluir) {
+  const acao = comConcluir && (a.status === 'marcado' || a.status === 'confirmado')
+    ? `<button type="button" class="botao pq" data-conc="${a.id}">Concluir</button>`
+    : selo(a);
   return `<div class="linha clicavel" data-ag="${a.id}">
     <div class="hora">${esc(horaCurta(a.hora))}</div>
     <div class="info">
       <div class="tit">${esc(a.nome)}</div>
-      <div class="sub">${esc(a.servico)}${a.carro ? ' · ' + esc(a.carro) : ''}${a.aviso_em ? ' · avisado' : ''}</div>
+      <div class="sub">${esc(a.servico)}${a.carro ? ' · ' + esc(a.carro) : ''}${a.valor ? ' · ' + dinheiro(a.valor) : ''}</div>
     </div>
-    <span class="status st-${a.status}">${STATUS[a.status] || ''}</span>
+    ${acao}
   </div>`;
 }
 
@@ -191,6 +201,7 @@ async function telaHoje(seq) {
   const doDia = ags.filter(a => dia(a.data) === hoje && a.status !== 'cancelado')
     .sort((a, b) => String(a.hora).localeCompare(String(b.hora)));
   const deAmanha = ags.filter(a => dia(a.data) === amanha && (a.status === 'marcado' || a.status === 'confirmado'));
+  const aReceber = ags.filter(pendente).sort((a, b) => dia(a.data).localeCompare(dia(b.data)) || String(a.hora).localeCompare(String(b.hora)));
   const entradas = soma(lancs.filter(l => l.tipo === 'entrada'));
   const saidas = soma(lancs.filter(l => l.tipo === 'saida'));
   casca('Hoje', `
@@ -199,8 +210,15 @@ async function telaHoje(seq) {
     ${deAmanha.length ? `<div class="card"><div class="sec-tit"><h2>Amanhã, ${deAmanha.length} ${deAmanha.length === 1 ? 'horário' : 'horários'}</h2>
       <button type="button" class="botao pq wa" id="b-avisar">Avisar</button></div>
       <p class="dica">O aviso abre o WhatsApp com a mensagem pronta. Um toque envia.</p></div>` : ''}
+    ${aReceber.length ? `<div class="card"><h2>A receber · ${dinheiro(soma(aReceber))}</h2>
+      ${aReceber.map(a => `<div class="linha">
+        <div class="info"><div class="tit">${esc(a.nome)}</div>
+          <div class="sub">${esc(nomeDia(a.data))} · ${esc(a.servico)} · ${dinheiro(a.valor)}</div></div>
+        <button type="button" class="botao pq" data-conc="${a.id}">Recebeu</button>
+      </div>`).join('')}
+      <p class="dica">Fica aqui até ele pagar. Aí entra no caixa.</p></div>` : ''}
     <div class="card"><h2>Horários de hoje</h2>
-      ${doDia.map(linhaAg).join('') || '<div class="vazio">Nenhum horário hoje.</div>'}
+      ${doDia.map(a => linhaAg(a, true)).join('') || '<div class="vazio">Nenhum horário hoje.</div>'}
       <button type="button" class="botao bloco" id="b-novo" style="margin-top:8px">Novo horário</button>
     </div>
     <div class="kpis">
@@ -209,6 +227,7 @@ async function telaHoje(seq) {
       <div class="kpi saldo"><div class="rot">Saldo do mês</div><div class="val ${entradas - saidas >= 0 ? 'pos' : 'neg'}">${dinheiro(entradas - saidas)}</div></div>
     </div>`);
   $$('[data-ag]').forEach(el => el.onclick = () => abrirAgendamento(ags.find(a => a.id === el.dataset.ag)));
+  $$('[data-conc]').forEach(b => b.onclick = e => { e.stopPropagation(); abrirConcluir(ags.find(a => a.id === b.dataset.conc)); });
   $('#b-novo').onclick = () => abrirAgendamento(null);
   const av = $('#b-avisar');
   if (av) av.onclick = () => mostrarAvisos(deAmanha);
@@ -296,7 +315,6 @@ async function abrirAgendamento(atual) {
     hora: horaCurta(atual?.hora) || '08:00',
     servico: atual?.servico || SERVICOS[0],
     valor: atual?.valor ?? '',
-    forma: atual?.forma || 'pix',
     status: atual?.status || 'marcado'
   };
   abrirModal(existente ? 'Horário' : 'Novo horário', `
@@ -311,9 +329,10 @@ async function abrirAgendamento(atual) {
       <label class="campo"><span>Hora</span><input name="hora" type="time" required value="${esc(o.hora)}"></label>
       <div class="campo"><span class="rotulo">Serviço</span><div class="chips" id="servicos">${chips(SERVICOS, o.servico, 'serv')}</div></div>
       <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
-      <div class="campo"><span class="rotulo">Pagamento</span><div class="chips" id="formas">${chips(FORMAS, o.forma, 'forma')}</div></div>
-      ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS), o.status, 'st')}</div></div>` : ''}
-      <button class="botao bloco">Salvar</button>
+      ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS).filter(([id]) => id !== 'feito'), o.status === 'feito' ? '' : o.status, 'st')}</div></div>
+        ${pago(existente) ? `<p class="dica">Pago no ${esc(formaNome(existente.forma))}. Já entrou no caixa.</p>` : `<button type="button" class="botao bloco" id="b-conc">Concluir</button>
+        <p class="dica">Na conclusão escolhe como pagou, ou deixa pendente.</p>`}` : '<p class="dica">O pagamento fica para o fim do serviço.</p>'}
+      <button class="botao sec bloco" style="margin-top:8px">Salvar</button>
     </form>
     ${existente ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir horário</button>' : ''}`, (m, fechar) => {
     const ler = () => {
@@ -338,28 +357,35 @@ async function abrirAgendamento(atual) {
       b.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
     });
     liga('data-serv', 'servico');
-    liga('data-forma', 'forma');
     liga('data-st', 'status');
+    const gravar = async () => {
+      const cliente = await garantirCliente(clientes, o);
+      const dados = {
+        cliente_id: cliente?.id || null, nome: o.nome, telefone: o.telefone, carro: o.carro,
+        data: o.data, hora: o.hora, servico: o.servico, valor: o.valor,
+        status: o.status === 'feito' ? (existente?.status || 'marcado') : (o.status || 'marcado')
+      };
+      if (existente) return db.update('agendamentos', existente.id, dados);
+      return (await db.insert('agendamentos', [dados]))[0];
+    };
+    const conc = $('#b-conc', m);
+    if (conc) conc.onclick = async () => {
+      ler();
+      if (!(o.valor > 0)) return toast('Escreva o valor.');
+      let salvo;
+      try { salvo = await tentar(gravar); } catch { return; }
+      fechar();
+      abrirConcluir(salvo);
+    };
     $('#mf', m).onsubmit = async e => {
       e.preventDefault();
       ler();
       if (!o.nome) return toast('Escreva o nome.');
       if (o.valor != null && (isNaN(o.valor) || o.valor < 0)) return toast('Valor inválido.');
-      const btn = $('button.botao.bloco', e.target);
+      const btn = $('button.botao.sec', e.target);
       btn.disabled = true;
-      try {
-        await tentar(async () => {
-          const cliente = await garantirCliente(clientes, o);
-          const dados = {
-            cliente_id: cliente?.id || null, nome: o.nome, telefone: o.telefone, carro: o.carro,
-            data: o.data, hora: o.hora, servico: o.servico, valor: o.valor, forma: o.forma, status: o.status
-          };
-          let salvo = existente;
-          if (existente) salvo = await db.update('agendamentos', existente.id, dados);
-          else salvo = (await db.insert('agendamentos', [dados]))[0];
-          if (salvo.status === 'feito' && !salvo.lancamento_id && salvo.valor > 0) await lancarDoAgendamento(salvo);
-        });
-      } catch { btn.disabled = false; return; }
+      try { await tentar(gravar); }
+      catch { btn.disabled = false; return; }
       fechar();
       toast('Horário salvo');
       render();
@@ -386,13 +412,51 @@ async function garantirCliente(clientes, o) {
   return c;
 }
 
-async function lancarDoAgendamento(ag) {
+async function lancarDoAgendamento(ag, forma) {
   const categoria = st.cats.find(c => c.tipo === 'entrada' && c.nome === 'Lavagem') || st.cats.find(c => c.tipo === 'entrada');
   const [l] = await db.insert('lancamentos', [{
-    tipo: 'entrada', data: dia(ag.data), descricao: `${ag.servico} · ${ag.nome}`,
-    categoria_id: categoria?.id || null, valor: Number(ag.valor), forma: ag.forma || 'pix', agendamento_id: ag.id
+    tipo: 'entrada', data: hojeISO(), descricao: `${ag.servico} · ${ag.nome}`,
+    categoria_id: categoria?.id || null, valor: Number(ag.valor), forma, agendamento_id: ag.id
   }]);
-  await db.update('agendamentos', ag.id, { lancamento_id: l.id });
+  await db.update('agendamentos', ag.id, { status: 'feito', forma, lancamento_id: l.id });
+}
+
+function abrirConcluir(ag) {
+  if (!ag) return;
+  abrirModal('Concluir', `
+    <p><b>${esc(ag.nome)}</b> · ${esc(ag.servico)}</p>
+    <label class="campo"><span>Valor</span><input id="v-conc" inputmode="decimal" value="${esc(valorParaCampo(ag.valor))}" placeholder="0,00"></label>
+    <p class="dica">O caixa só recebe quando escolher como pagou.</p>
+    <div class="campo"><span class="rotulo">Recebeu com</span><div class="chips">${chips(FORMAS, '', 'forma')}</div></div>
+    <button type="button" class="botao sec bloco" id="b-pend">Ficou pendente</button>`, (m, fechar) => {
+    const valorAtual = () => {
+      const valor = lerValor($('#v-conc', m).value);
+      if (!(valor > 0)) { toast('Escreva o valor.'); return 0; }
+      ag.valor = valor;
+      return valor;
+    };
+    $$('[data-forma]', m).forEach(b => b.onclick = async () => {
+      if (!valorAtual()) return;
+      b.disabled = true;
+      try {
+        await tentar(async () => {
+          await db.update('agendamentos', ag.id, { valor: ag.valor });
+          await lancarDoAgendamento(ag, b.dataset.forma);
+        });
+      } catch { b.disabled = false; return; }
+      fechar();
+      toast('Entrou no caixa');
+      render();
+    });
+    $('#b-pend', m).onclick = async () => {
+      if (!valorAtual()) return;
+      try { await tentar(() => db.update('agendamentos', ag.id, { status: 'feito', valor: ag.valor })); }
+      catch { return; }
+      fechar();
+      toast('Ficou em A receber');
+      render();
+    };
+  });
 }
 
 async function telaCaixa(seq) {
