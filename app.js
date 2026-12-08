@@ -97,19 +97,20 @@ function telLimpo(bruto) {
 }
 function dadosContato(c) {
   if (!c || typeof c !== 'object') return { nome: '', tels: [] };
+  const textos = [];
+  textosDe(c, textos, new Set());
+  try { textosDe(JSON.parse(JSON.stringify(c)), textos, new Set()); } catch { /* o contato já foi lido acima */ }
   const nomes = [];
-  const brutos = [];
-  textosDe(c.name, nomes, new Set());
-  textosDe(c.tel, brutos, new Set());
-  const nome = (nomes.find(s => s.replace(/\D/g, '').length < 8) || nomes[0] || '').slice(0, 80);
   const tels = [];
   const vistos = new Set();
-  brutos.forEach(b => {
-    const tel = telLimpo(b);
-    if (tel.length >= 8 && !vistos.has(tel)) { vistos.add(tel); tels.push(tel); }
+  textos.forEach(s => {
+    const tel = telLimpo(s);
+    if (tel.length >= 8 && tel.length <= 13) {
+      if (!vistos.has(tel)) { vistos.add(tel); tels.push(tel); }
+    } else if (s.length > 1) nomes.push(s.slice(0, 80));
   });
   tels.sort((a, b) => (b.length >= 11) - (a.length >= 11));
-  return { nome, tels };
+  return { nome: nomes[0] || '', tels };
 }
 function preencherContato(dados) {
   const tel = dados.tels[0] || '';
@@ -538,7 +539,7 @@ async function abrirAgendamento(atual) {
       if (aviso) aviso.hidden = true;
       m.removeAttribute('aria-modal');
       let lista;
-      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: false }); }
+      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: true }); }
       catch (e) {
         m.setAttribute('aria-modal', 'true');
         setTimeout(() => fundo && delete fundo.dataset.trava, 800);
@@ -552,7 +553,7 @@ async function abrirAgendamento(atual) {
       const itens = Array.isArray(lista) ? lista : (lista ? [lista] : []);
       const escolhido = itens.map(dadosContato).find(d => d.nome || (d.tels && d.tels.length));
       if (!escolhido) {
-        if (aviso) { aviso.hidden = false; aviso.textContent = 'O celular não devolveu o nome. Toque de novo em Meus contatos.'; }
+        if (aviso) { aviso.hidden = false; aviso.textContent = 'Marque a pessoa, deixe Nome e Telefone ligados e confirme no ✓.'; }
         return;
       }
       preencherContato(escolhido);
