@@ -74,38 +74,81 @@ async function tentar(fn, msg = 'Não foi possível salvar') {
   catch (e) { console.error(e); toast(`${msg}: ${e.message || e}`); throw e; }
 }
 
-function textoContato(v) {
-  if (v == null) return '';
-  if (typeof v === 'string' || typeof v === 'number') return String(v).trim();
-  if (Array.isArray(v)) {
-    for (const item of v) { const t = textoContato(item); if (t) return t; }
-    return '';
+function textosDe(v, saida, visto) {
+  if (v == null || visto.has(v)) return;
+  if (typeof v === 'string' || typeof v === 'number') {
+    const s = String(v).trim();
+    if (s) saida.push(s);
+    return;
   }
-  if (typeof v === 'object') return textoContato(v.value || v.name || v.number || v.tel || v.phone || v.phoneNumber || '');
-  return '';
+  if (typeof v !== 'object') return;
+  visto.add(v);
+  const n = typeof v.length === 'number' ? v.length : 0;
+  if (n > 0 && n < 30) {
+    for (let i = 0; i < n; i++) textosDe(v[i], saida, visto);
+    return;
+  }
+  ['value', 'name', 'number', 'tel', 'phone', 'phoneNumber'].forEach(k => { if (v[k] != null) textosDe(v[k], saida, visto); });
+}
+function telLimpo(bruto) {
+  let tel = String(bruto || '').replace(/\D/g, '');
+  if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
+  return tel;
 }
 function dadosContato(c) {
-  if (!c || typeof c !== 'object') return { nome: '', tel: '' };
-  let nome = textoContato(c.name || c.nome).slice(0, 80);
-  let tel = textoContato(c.tel || c.phone || c.phoneNumber).replace(/\D/g, '');
-  if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
-  return { nome, tel };
+  if (!c || typeof c !== 'object') return { nome: '', tels: [] };
+  const nomes = [];
+  const brutos = [];
+  textosDe(c.name, nomes, new Set());
+  textosDe(c.tel, brutos, new Set());
+  const nome = (nomes.find(s => s.replace(/\D/g, '').length < 8) || nomes[0] || '').slice(0, 80);
+  const tels = [];
+  const vistos = new Set();
+  brutos.forEach(b => {
+    const tel = telLimpo(b);
+    if (tel.length >= 8 && !vistos.has(tel)) { vistos.add(tel); tels.push(tel); }
+  });
+  tels.sort((a, b) => (b.length >= 11) - (a.length >= 11));
+  return { nome, tels };
 }
-function preencherContato(m, dados) {
-  const por = (el, valor) => {
-    if (!el || !valor) return;
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, valor);
-  };
+function preencherContato(dados) {
+  const tel = dados.tels[0] || '';
+  const nomeEl = () => document.querySelector('#mf [name=nome]');
+  const telEl = () => document.querySelector('#mf [name=telefone]');
+  let parar = false;
   const aplicar = () => {
-    if (document.visibilityState === 'hidden') return;
-    por($('[name=nome]', m), dados.nome);
-    por($('[name=telefone]', m), dados.tel);
+    if (parar) return;
+    const nome = nomeEl();
+    const fone = telEl();
+    if (dados.nome && nome) nome.value = dados.nome;
+    if (tel && fone && (fone.value === '' || dados.tels.includes(fone.value) === false || fone.value === tel)) fone.value = tel;
   };
+  const caixa = document.querySelector('#nums-contato');
+  if (caixa) {
+    caixa.innerHTML = dados.tels.length > 1 ? dados.tels.map((t, i) => `<button type="button" class="chip ${i === 0 ? 'on' : ''}" data-tel="${t}">${t}</button>`).join('') : '';
+    caixa.querySelectorAll('[data-tel]').forEach(b => b.onclick = () => {
+      parar = true;
+      const fone = telEl();
+      if (fone) fone.value = b.dataset.tel;
+      caixa.querySelectorAll('[data-tel]').forEach(c => c.classList.toggle('on', c === b));
+    });
+  }
+  const nome = nomeEl();
+  const fone = telEl();
+  const pararDigitando = () => { parar = true; };
+  if (nome) nome.addEventListener('input', pararDigitando);
+  if (fone) fone.addEventListener('input', pararDigitando);
   aplicar();
+  const id = setInterval(aplicar, 150);
+  window.addEventListener('focus', aplicar);
   document.addEventListener('visibilitychange', aplicar);
-  setTimeout(aplicar, 0);
-  setTimeout(aplicar, 300);
-  setTimeout(() => document.removeEventListener('visibilitychange', aplicar), 2000);
+  setTimeout(() => {
+    clearInterval(id);
+    window.removeEventListener('focus', aplicar);
+    document.removeEventListener('visibilitychange', aplicar);
+    if (nome) nome.removeEventListener('input', pararDigitando);
+    if (fone) fone.removeEventListener('input', pararDigitando);
+  }, 3000);
 }
 function waLink(tel, texto) {
   let n = String(tel || '').replace(/\D/g, '');
@@ -454,8 +497,10 @@ async function abrirAgendamento(atual) {
         clientes.slice(0, 12).map(c => `<button type="button" class="chip" data-cli="${c.id}">${esc(c.nome)}</button>`).join('')
       }</div></div>` : ''}
       <button type="button" class="botao agenda" id="b-agenda">Meus contatos</button>
+      <p class="dica" id="aviso-contato" hidden></p>
       <label class="campo"><span>Nome</span><input name="nome" required maxlength="80" value="${esc(o.nome)}"></label>
       <label class="campo"><span>Telefone com DDD</span><input name="telefone" type="tel" inputmode="tel" value="${esc(o.telefone)}" placeholder="11999998888"></label>
+      <div class="chips" id="nums-contato"></div>
       <label class="campo"><span>Carro</span><input name="carro" maxlength="60" value="${esc(o.carro)}" placeholder="Ex.: Gol prata"></label>
       <label class="campo"><span>Data</span><input name="data" type="date" required value="${esc(o.data)}"></label>
       <label class="campo"><span>Hora</span><input name="hora" type="time" required value="${esc(o.hora)}"></label>
@@ -465,7 +510,7 @@ async function abrirAgendamento(atual) {
       ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS).filter(([id]) => id !== 'feito'), o.status === 'feito' ? '' : o.status, 'st')}</div></div>
         ${pago(existente) ? `<p class="dica">Pago no ${esc(formaNome(existente.forma))}. Já entrou no caixa.</p>` : `<button type="button" class="botao bloco" id="b-conc">Concluir</button>
         <p class="dica">Escolhe como pagou e toca em Salvar. Receber depois fica no canto.</p>`}` : '<p class="dica">O pagamento fica para o fim do serviço.</p>'}
-      <button class="botao sec bloco" style="margin-top:8px">Salvar</button>
+      <button class="botao agenda">Salvar</button>
     </form>
     ${existente ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir horário</button>' : ''}`, (m, fechar) => {
     const ler = () => {
@@ -488,19 +533,29 @@ async function abrirAgendamento(atual) {
     $('#b-agenda', m).onclick = async () => {
       if (!navigator.contacts || !navigator.contacts.select) return toast('Meus contatos abre no Chrome do Android.');
       const fundo = m.closest('.modal-fundo');
+      const aviso = $('#aviso-contato', m);
       if (fundo) fundo.dataset.trava = '1';
+      if (aviso) aviso.hidden = true;
+      m.removeAttribute('aria-modal');
       let lista;
-      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: true }); }
+      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: false }); }
       catch (e) {
+        m.setAttribute('aria-modal', 'true');
         setTimeout(() => fundo && delete fundo.dataset.trava, 800);
         if (!e || e.name !== 'AbortError') toast('Não foi possível abrir os contatos.');
         return;
       }
-      setTimeout(() => fundo && delete fundo.dataset.trava, 800);
+      m.setAttribute('aria-modal', 'true');
+      const corta = ev => { ev.preventDefault(); ev.stopPropagation(); };
+      document.addEventListener('click', corta, true);
+      setTimeout(() => { document.removeEventListener('click', corta, true); fundo && delete fundo.dataset.trava; }, 900);
       const itens = Array.isArray(lista) ? lista : (lista ? [lista] : []);
-      const escolhido = itens.map(dadosContato).find(d => d.nome || d.tel);
-      if (!escolhido) return toast('Marque o contato e confirme no ✓.');
-      preencherContato(m, escolhido);
+      const escolhido = itens.map(dadosContato).find(d => d.nome || (d.tels && d.tels.length));
+      if (!escolhido) {
+        if (aviso) { aviso.hidden = false; aviso.textContent = 'O celular não devolveu o nome. Toque de novo em Meus contatos.'; }
+        return;
+      }
+      preencherContato(escolhido);
     };
     const liga = (sel, campo) => $$('[' + sel + ']', m).forEach(b => b.onclick = () => {
       o[campo] = b.dataset[campo === 'forma' ? 'forma' : 'st'];
