@@ -420,6 +420,7 @@ async function abrirAgendamento(atual) {
       ${clientes.length ? `<div class="campo"><span class="rotulo">Cliente já cadastrado</span><div class="chips">${
         clientes.slice(0, 12).map(c => `<button type="button" class="chip" data-cli="${c.id}">${esc(c.nome)}</button>`).join('')
       }</div></div>` : ''}
+      <button type="button" class="botao sec bloco" id="b-agenda">Escolher da agenda</button>
       <label class="campo"><span>Nome</span><input name="nome" required maxlength="80" value="${esc(o.nome)}"></label>
       <label class="campo"><span>Telefone com DDD</span><input name="telefone" type="tel" inputmode="tel" value="${esc(o.telefone)}" placeholder="11999998888"></label>
       <label class="campo"><span>Carro</span><input name="carro" maxlength="60" value="${esc(o.carro)}" placeholder="Ex.: Gol prata"></label>
@@ -451,6 +452,19 @@ async function abrirAgendamento(atual) {
       $('[name=telefone]', m).value = c.telefone || '';
       $('[name=carro]', m).value = c.carro || '';
     });
+    $('#b-agenda', m).onclick = async () => {
+      if (!navigator.contacts || !navigator.contacts.select) return toast('A agenda do celular abre no Chrome do Android.');
+      let lista;
+      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: false }); }
+      catch (e) { if (e && e.name !== 'AbortError') toast('Não foi possível abrir a agenda.'); return; }
+      const c = lista && lista[0];
+      if (!c) return;
+      const nome = (c.name && c.name[0]) || '';
+      let tel = String((c.tel && c.tel[0]) || '').replace(/\D/g, '');
+      if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
+      if (nome) $('[name=nome]', m).value = nome.slice(0, 80);
+      if (tel) $('[name=telefone]', m).value = tel;
+    };
     const liga = (sel, campo) => $$('[' + sel + ']', m).forEach(b => b.onclick = () => {
       o[campo] = b.dataset[campo === 'forma' ? 'forma' : 'st'];
       b.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
