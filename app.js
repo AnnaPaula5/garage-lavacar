@@ -55,7 +55,7 @@ function abrirModal(titulo, html, aoMontar, canto) {
   fundo.className = 'modal-fundo';
   fundo.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><div class="modal-topo"><h3>${esc(titulo)}</h3>${canto || ''}</div>${html}</div>`;
   const fechar = () => fundo.remove();
-  fundo.addEventListener('click', e => { if (e.target === fundo) fechar(); });
+  fundo.addEventListener('click', e => { if (e.target === fundo && !fundo.dataset.trava) fechar(); });
   document.body.appendChild(fundo);
   aoMontar && aoMontar($('.modal', fundo), fechar);
   return fechar;
@@ -74,6 +74,24 @@ async function tentar(fn, msg = 'Não foi possível salvar') {
   catch (e) { console.error(e); toast(`${msg}: ${e.message || e}`); throw e; }
 }
 
+function dadosContato(c) {
+  const pedacos = [];
+  const visita = (v, visto) => {
+    if (v == null) return;
+    if (typeof v === 'string' || typeof v === 'number') { const s = String(v).trim(); if (s) pedacos.push(s); return; }
+    if (typeof v !== 'object' || visto.has(v)) return;
+    visto.add(v);
+    const lista = Array.isArray(v) ? v : Object.entries(v).filter(([k]) => k !== 'icon').map(([, val]) => val);
+    lista.forEach(item => visita(item, visto));
+  };
+  try { visita(JSON.parse(JSON.stringify(c)), new Set()); }
+  catch { visita(c, new Set()); }
+  const telBruto = pedacos.find(p => p.replace(/\D/g, '').length >= 8) || '';
+  let tel = telBruto.replace(/\D/g, '');
+  if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
+  const nome = (pedacos.find(p => p !== telBruto && p.replace(/\D/g, '').length < 8) || '').slice(0, 80);
+  return { nome, tel };
+}
 function waLink(tel, texto) {
   let n = String(tel || '').replace(/\D/g, '');
   if (n.length < 10) return '';
@@ -420,7 +438,7 @@ async function abrirAgendamento(atual) {
       ${clientes.length ? `<div class="campo"><span class="rotulo">Cliente já cadastrado</span><div class="chips">${
         clientes.slice(0, 12).map(c => `<button type="button" class="chip" data-cli="${c.id}">${esc(c.nome)}</button>`).join('')
       }</div></div>` : ''}
-      <button type="button" class="botao agenda" id="b-agenda">Escolher da agenda</button>
+      <button type="button" class="botao agenda" id="b-agenda">Meus contatos</button>
       <label class="campo"><span>Nome</span><input name="nome" required maxlength="80" value="${esc(o.nome)}"></label>
       <label class="campo"><span>Telefone com DDD</span><input name="telefone" type="tel" inputmode="tel" value="${esc(o.telefone)}" placeholder="11999998888"></label>
       <label class="campo"><span>Carro</span><input name="carro" maxlength="60" value="${esc(o.carro)}" placeholder="Ex.: Gol prata"></label>
@@ -453,25 +471,32 @@ async function abrirAgendamento(atual) {
       $('[name=carro]', m).value = c.carro || '';
     });
     $('#b-agenda', m).onclick = async () => {
-      if (!navigator.contacts || !navigator.contacts.select) return toast('A agenda do celular abre no Chrome do Android.');
-      const texto = v => {
-        if (v == null) return '';
-        if (typeof v === 'string' || typeof v === 'number') return String(v).trim();
-        if (Array.isArray(v)) return v.map(texto).find(Boolean) || '';
-        if (typeof v === 'object') return texto(v.name || v.value || v.number || v.tel || v.phone || v.phoneNumber || '');
-        return '';
-      };
+      if (!navigator.contacts || !navigator.contacts.select) return toast('Meus contatos abre no Chrome do Android.');
+      const fundo = m.closest('.modal-fundo');
+      m.removeAttribute('aria-modal');
+      if (fundo) { fundo.dataset.trava = '1'; fundo.style.visibility = 'hidden'; }
       let lista;
-      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: true }); }
-      catch (e) { if (e && e.name !== 'AbortError') toast('Não foi possível abrir a agenda.'); return; }
-      const c = (lista || []).find(x => texto(x && (x.name || x.tel))) || (lista && lista[0]);
-      if (!c) return;
-      let nome = texto(c.name).slice(0, 80);
-      let tel = texto(c.tel).replace(/\D/g, '');
-      if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
-      if (nome) $('[name=nome]', m).value = nome;
-      if (tel) $('[name=telefone]', m).value = tel;
-      if (!nome && !tel) toast('Toque no contato e confirme no ✓, com nome e telefone marcados.');
+      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: false }); }
+      catch (e) {
+        if (fundo) fundo.style.visibility = '';
+        m.setAttribute('aria-modal', 'true');
+        setTimeout(() => fundo && delete fundo.dataset.trava, 800);
+        if (!e || e.name !== 'AbortError') toast('Não foi possível abrir os contatos.');
+        return;
+      }
+      if (fundo) fundo.style.visibility = '';
+      m.setAttribute('aria-modal', 'true');
+      setTimeout(() => fundo && delete fundo.dataset.trava, 800);
+      const itens = Array.isArray(lista) ? lista : (lista ? [lista] : []);
+      const escolhido = itens.map(dadosContato).find(d => d.nome || d.tel);
+      if (!escolhido) return toast('Toque no contato e confirme no ✓.');
+      const aplicar = () => {
+        if (escolhido.nome) { const el = $('[name=nome]', m); if (el) el.value = escolhido.nome; }
+        if (escolhido.tel) { const el = $('[name=telefone]', m); if (el) el.value = escolhido.tel; }
+      };
+      aplicar();
+      setTimeout(aplicar, 0);
+      setTimeout(aplicar, 350);
     };
     const liga = (sel, campo) => $$('[' + sel + ']', m).forEach(b => b.onclick = () => {
       o[campo] = b.dataset[campo === 'forma' ? 'forma' : 'st'];

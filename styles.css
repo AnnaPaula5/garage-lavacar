@@ -107,7 +107,7 @@ input:focus, select:focus { outline: 2px solid var(--primaria); outline-offset: 
 .botao.wa { background: #16a34a; color: #fff; }
 .botao.perigo { background: none; color: var(--perigo); border: 1px solid var(--linha); }
 .botao.pq { padding: 8px 12px; font-size: .85rem; border-radius: 10px; }
-.botao.agenda { padding: 8px 14px; font-size: .88rem; margin: 0 0 14px; }
+.botao.agenda { display: flex; width: fit-content; margin: 4px auto 16px; padding: 14px 32px; font-size: 1.05rem; }
 .botao:disabled { opacity: .6; }
 .acoes { display: flex; gap: 8px; flex-wrap: wrap; }
 .acoes > .botao { flex: 1; }
