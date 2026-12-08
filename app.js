@@ -553,7 +553,7 @@ async function abrirAgendamento(atual) {
       const itens = Array.isArray(lista) ? lista : (lista ? [lista] : []);
       const escolhido = itens.map(dadosContato).find(d => d.nome || (d.tels && d.tels.length));
       if (!escolhido) {
-        if (aviso) { aviso.hidden = false; aviso.textContent = 'Marque a pessoa, deixe Nome e Telefone ligados e confirme no ✓.'; }
+        if (aviso) { aviso.hidden = false; aviso.textContent = 'Este celular não envia o contato para o site. Digite o nome e o telefone.'; }
         return;
       }
       preencherContato(escolhido);
