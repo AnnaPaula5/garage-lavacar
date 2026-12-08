@@ -74,23 +74,38 @@ async function tentar(fn, msg = 'Não foi possível salvar') {
   catch (e) { console.error(e); toast(`${msg}: ${e.message || e}`); throw e; }
 }
 
+function textoContato(v) {
+  if (v == null) return '';
+  if (typeof v === 'string' || typeof v === 'number') return String(v).trim();
+  if (Array.isArray(v)) {
+    for (const item of v) { const t = textoContato(item); if (t) return t; }
+    return '';
+  }
+  if (typeof v === 'object') return textoContato(v.value || v.name || v.number || v.tel || v.phone || v.phoneNumber || '');
+  return '';
+}
 function dadosContato(c) {
-  const pedacos = [];
-  const visita = (v, visto) => {
-    if (v == null) return;
-    if (typeof v === 'string' || typeof v === 'number') { const s = String(v).trim(); if (s) pedacos.push(s); return; }
-    if (typeof v !== 'object' || visto.has(v)) return;
-    visto.add(v);
-    const lista = Array.isArray(v) ? v : Object.entries(v).filter(([k]) => k !== 'icon').map(([, val]) => val);
-    lista.forEach(item => visita(item, visto));
-  };
-  try { visita(JSON.parse(JSON.stringify(c)), new Set()); }
-  catch { visita(c, new Set()); }
-  const telBruto = pedacos.find(p => p.replace(/\D/g, '').length >= 8) || '';
-  let tel = telBruto.replace(/\D/g, '');
+  if (!c || typeof c !== 'object') return { nome: '', tel: '' };
+  let nome = textoContato(c.name || c.nome).slice(0, 80);
+  let tel = textoContato(c.tel || c.phone || c.phoneNumber).replace(/\D/g, '');
   if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
-  const nome = (pedacos.find(p => p !== telBruto && p.replace(/\D/g, '').length < 8) || '').slice(0, 80);
   return { nome, tel };
+}
+function preencherContato(m, dados) {
+  const por = (el, valor) => {
+    if (!el || !valor) return;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, valor);
+  };
+  const aplicar = () => {
+    if (document.visibilityState === 'hidden') return;
+    por($('[name=nome]', m), dados.nome);
+    por($('[name=telefone]', m), dados.tel);
+  };
+  aplicar();
+  document.addEventListener('visibilitychange', aplicar);
+  setTimeout(aplicar, 0);
+  setTimeout(aplicar, 300);
+  setTimeout(() => document.removeEventListener('visibilitychange', aplicar), 2000);
 }
 function waLink(tel, texto) {
   let n = String(tel || '').replace(/\D/g, '');
@@ -473,30 +488,19 @@ async function abrirAgendamento(atual) {
     $('#b-agenda', m).onclick = async () => {
       if (!navigator.contacts || !navigator.contacts.select) return toast('Meus contatos abre no Chrome do Android.');
       const fundo = m.closest('.modal-fundo');
-      m.removeAttribute('aria-modal');
-      if (fundo) { fundo.dataset.trava = '1'; fundo.style.visibility = 'hidden'; }
+      if (fundo) fundo.dataset.trava = '1';
       let lista;
-      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: false }); }
+      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: true }); }
       catch (e) {
-        if (fundo) fundo.style.visibility = '';
-        m.setAttribute('aria-modal', 'true');
         setTimeout(() => fundo && delete fundo.dataset.trava, 800);
         if (!e || e.name !== 'AbortError') toast('Não foi possível abrir os contatos.');
         return;
       }
-      if (fundo) fundo.style.visibility = '';
-      m.setAttribute('aria-modal', 'true');
       setTimeout(() => fundo && delete fundo.dataset.trava, 800);
       const itens = Array.isArray(lista) ? lista : (lista ? [lista] : []);
       const escolhido = itens.map(dadosContato).find(d => d.nome || d.tel);
-      if (!escolhido) return toast('Toque no contato e confirme no ✓.');
-      const aplicar = () => {
-        if (escolhido.nome) { const el = $('[name=nome]', m); if (el) el.value = escolhido.nome; }
-        if (escolhido.tel) { const el = $('[name=telefone]', m); if (el) el.value = escolhido.tel; }
-      };
-      aplicar();
-      setTimeout(aplicar, 0);
-      setTimeout(aplicar, 350);
+      if (!escolhido) return toast('Marque o contato e confirme no ✓.');
+      preencherContato(m, escolhido);
     };
     const liga = (sel, campo) => $$('[' + sel + ']', m).forEach(b => b.onclick = () => {
       o[campo] = b.dataset[campo === 'forma' ? 'forma' : 'st'];
