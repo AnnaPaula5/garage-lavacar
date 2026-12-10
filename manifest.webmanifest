@@ -4,6 +4,20 @@
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
+  "share_target": {
+    "action": "./",
+    "method": "POST",
+    "enctype": "multipart/form-data",
+    "params": {
+      "title": "titulo",
+      "text": "texto",
+      "url": "url",
+      "files": [{
+        "name": "arquivos",
+        "accept": ["text/vcard", "text/x-vcard", "text/directory", "text/plain", "*/*"]
+      }]
+    }
+  },
   "background_color": "#111111",
   "theme_color": "#ea580c",
   "icons": [

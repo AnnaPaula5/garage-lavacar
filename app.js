@@ -191,6 +191,63 @@ function dadosContato(c) {
   tels.sort((a, b) => (b.length >= 11) - (a.length >= 11));
   return { nome: nomes[0] || '', tels };
 }
+function lerContatoTexto(bruto) {
+  const texto = String(bruto || '').replace(/\r/g, '');
+  let nome = '';
+  const tels = [];
+  if (/BEGIN:VCARD/i.test(texto)) {
+    const fn = texto.match(/^FN:(.+)$/im);
+    const n = texto.match(/^N:([^;\n]*);([^;\n]*)/im);
+    nome = fn ? fn[1].trim() : '';
+    if (!nome && n) nome = `${n[2]} ${n[1]}`.trim();
+    const re = /^TEL[^:]*:(.+)$/gim;
+    let achou;
+    while ((achou = re.exec(texto))) {
+      const tel = telLimpo(achou[1]);
+      if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
+    }
+  }
+  if (!tels.length) {
+    for (const linha of texto.split('\n').map(s => s.trim()).filter(Boolean)) {
+      const tel = telLimpo(linha);
+      if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
+      else if (!nome && linha.length > 1 && !/^https?:/i.test(linha) && !/BEGIN:|END:/i.test(linha)) nome = linha.slice(0, 80);
+    }
+  }
+  return { nome: nome.replace(/\\,/g, ',').slice(0, 80), tels: [...new Set(tels)] };
+}
+async function guardarContato(dados) {
+  const telefone = String(dados.telefone || dados.tels?.[0] || '').trim();
+  const nome = String(dados.nome || '').trim() || telefone;
+  if (!nome && !telefone) return null;
+  const clientes = await db.list('clientes');
+  const tel = telLimpo(telefone);
+  let c = (tel && clientes.find(x => telLimpo(x.telefone) === tel)) || clientes.find(x => x.nome.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'));
+  if (!c) c = (await db.insert('clientes', [{ nome, telefone, carro: '' }]))[0];
+  else if (telefone && telLimpo(c.telefone) !== tel) c = await db.update('clientes', c.id, { telefone, nome: dados.nome ? nome : c.nome });
+  return c;
+}
+async function usarContatoPendente() {
+  if (new URLSearchParams(location.search).get('contato') !== '1') return;
+  let dados = null;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    const chave = new URL('contato-pendente', reg?.scope || location.href).href;
+    const cache = await caches.open('lj-contato');
+    const resp = await cache.match(chave);
+    if (resp) dados = await resp.json();
+    await cache.delete(chave);
+  } catch { /* sem contato guardado */ }
+  history.replaceState(history.state, '', location.pathname + location.hash);
+  if (!dados || (!dados.nome && !dados.telefone)) {
+    toast('Não achei nome nem telefone nesse contato.');
+    return;
+  }
+  let c = null;
+  try { c = await guardarContato(dados); } catch { /* o formulário ainda recebe os dados */ }
+  abrirAgendamento({ nome: c?.nome || dados.nome, telefone: c?.telefone || dados.telefone, carro: c?.carro || '', status: 'marcado' });
+  toast('Contato guardado. O telefone já entra na próxima vez.');
+}
 function preencherContato(dados) {
   const tel = dados.tels[0] || '';
   const nomeEl = () => document.querySelector('#mf [name=nome]');
@@ -249,6 +306,7 @@ async function iniciar() {
     st.cats = await db.list('categorias');
     await carregarCartoes();
     render();
+    usarContatoPendente();
   } catch (e) {
     console.error(e);
     app.innerHTML = `<div class="card" style="margin:16px"><p>Não foi possível abrir.</p><p class="erro">${esc(e.message || e)}</p>
@@ -287,6 +345,7 @@ function telaLogin() {
       st.cats = await db.list('categorias');
       await carregarCartoes();
       render();
+      usarContatoPendente();
     } catch (err) {
       erro.hidden = false;
       erro.textContent = err.message || 'Não foi possível entrar.';
@@ -657,6 +716,8 @@ async function abrirAgendamento(atual) {
         clientes.slice(0, 12).map(c => `<button type="button" class="chip" data-cli="${c.id}">${esc(c.nome)}</button>`).join('')
       }</div></div>` : ''}
       <button type="button" class="botao agenda" id="b-agenda">Meus contatos</button>
+      <button type="button" class="botao sec bloco" id="b-colar">Colar contato</button>
+      <p class="dica">Se o botão não preencher, abra o contato no celular, toque em Compartilhar e escolha Lava Jato. O nome e o telefone ficam guardados.</p>
       <p class="dica" id="aviso-contato" hidden></p>
       <label class="campo"><span>Nome</span><input name="nome" required maxlength="80" value="${esc(o.nome)}"></label>
       <label class="campo"><span>Telefone com DDD</span><input name="telefone" type="tel" inputmode="tel" value="${esc(o.telefone)}" placeholder="11999998888"></label>
@@ -712,11 +773,23 @@ async function abrirAgendamento(atual) {
       setTimeout(() => { document.removeEventListener('click', corta, true); fundo && delete fundo.dataset.trava; }, 900);
       const itens = Array.isArray(lista) ? lista : (lista ? [lista] : []);
       const escolhido = itens.map(dadosContato).find(d => d.nome || (d.tels && d.tels.length));
-      if (!escolhido) {
-        if (aviso) { aviso.hidden = false; aviso.textContent = 'Este celular não envia o contato para o site. Digite o nome e o telefone.'; }
+      if (!escolhido || (!escolhido.nome && !escolhido.tels.length)) {
+        if (aviso) { aviso.hidden = false; aviso.textContent = 'Este celular não entregou o contato. Abra a pessoa nos contatos, toque em Compartilhar e escolha Lava Jato.'; }
         return;
       }
+      try { await guardarContato(escolhido); } catch { /* preenche mesmo assim */ }
       preencherContato(escolhido);
+      toast('Contato guardado');
+    };
+    $('#b-colar', m).onclick = async () => {
+      let texto = '';
+      try { texto = await navigator.clipboard.readText(); }
+      catch { return toast('Copie o contato no celular e toque em Colar de novo.'); }
+      const lido = lerContatoTexto(texto);
+      if (!lido.nome && !lido.tels.length) return toast('Não achei nome nem telefone no que foi copiado.');
+      try { await guardarContato(lido); } catch { /* preenche mesmo assim */ }
+      preencherContato(lido);
+      toast('Contato colado e guardado');
     };
     const desenharServicos = () => {
       $('#servicos', m).innerHTML = servicos.map((s, i) => {
