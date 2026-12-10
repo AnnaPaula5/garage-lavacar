@@ -1,11 +1,12 @@
 import { db, MODO_TESTE } from './db.js';
-import { esc, dinheiro, lerValor, valorParaCampo, soma, hojeISO, addDias, addMeses, mesAtual, nomeMes, nomeDia, horaCurta } from './util.js';
+import { esc, dinheiro, lerValor, valorParaCampo, soma, hojeISO, addDias, addMeses, mesAtual, mesDe, mesFatura, dividir, nomeMes, nomeDia, horaCurta } from './util.js';
 
 const st = {
   user: null,
   tela: 'hoje',
   mes: mesAtual(),
   cats: [],
+  cartoes: [],
   avisoVisto: false,
   filtro: 'todos',
   passados: false,
@@ -166,6 +167,7 @@ async function iniciar() {
   try { st.user = await db.getUser(); } catch { st.user = null; }
   if (!st.user) return telaLogin();
   st.cats = await db.list('categorias');
+  await carregarCartoes();
   render();
 }
 
@@ -198,6 +200,7 @@ function telaLogin() {
     try {
       st.user = await db.signIn(fd.get('email'), fd.get('senha'));
       st.cats = await db.list('categorias');
+      await carregarCartoes();
       render();
     } catch (err) {
       erro.hidden = false;
@@ -248,10 +251,15 @@ async function render() {
 }
 
 function pendente(a) { return a.status === 'feito' && !a.lancamento_id; }
+function atrasado(a) {
+  return dia(a.data) < hojeISO() && (a.status === 'marcado' || a.status === 'confirmado');
+}
+function vaiReceber(a) { return pendente(a) || atrasado(a); }
 function pago(a) { return a.status === 'feito' && !!a.lancamento_id; }
 function selo(a) {
-  if (pendente(a)) return '<span class="status st-pendente">A receber</span>';
+  if (pendente(a) || atrasado(a)) return '<span class="status st-pendente">A receber</span>';
   if (pago(a)) return `<span class="status st-feito">Pago${a.forma ? ' · ' + esc(formaNome(a.forma)) : ''}</span>`;
+  if (a.status === 'confirmado') return '<span class="status st-marcado">Marcado</span>';
   return `<span class="status st-${a.status}">${STATUS[a.status] || ''}</span>`;
 }
 function linhaAg(a, comConcluir) {
@@ -268,20 +276,75 @@ function linhaAg(a, comConcluir) {
   </div>`;
 }
 
+async function carregarCartoes() {
+  try { st.cartoes = await db.list('cartoes'); }
+  catch { st.cartoes = []; }
+}
+function cartaoAtivo() {
+  return st.cartoes.find(c => c.ativo !== false) || null;
+}
+function parcelasDa(reg) {
+  if (!reg || !(Number(reg.parcelado_vezes) >= 2) || !reg.parcelado_inicio) return [];
+  const n = Number(reg.parcelado_vezes);
+  const inicio = mesDe(String(reg.parcelado_inicio));
+  let lista = reg.parcelado_valores;
+  if (typeof lista === 'string') { try { lista = JSON.parse(lista); } catch { lista = []; } }
+  lista = Array.isArray(lista) ? lista.map(Number) : [];
+  const vals = lista.length === n && lista.every(v => v > 0) ? lista : (reg.parcelado_resto == null ? [] : dividir(Number(reg.parcelado_resto), n));
+  if (!vals.length) return [];
+  return vals.map((v, i) => ({ mes: addMeses(inicio, i), valor: v, i: i + 1, n }));
+}
+async function dadosDoMes(mes) {
+  const doMes = await db.list('lancamentos', { gte: { data: mes }, lt: { data: addMeses(mes, 1) } });
+  try {
+    const [itens, faturas] = await Promise.all([
+      db.list('lancamentos', { eq: { forma: 'cartao', fatura_mes: mes } }),
+      db.list('faturas')
+    ]);
+    return { ok: true, doMes, itens, faturas };
+  } catch {
+    return { ok: false, doMes, itens: [], faturas: [] };
+  }
+}
+function contaMes(pacote, mes) {
+  const { doMes } = pacote;
+  if (!pacote.ok) {
+    return {
+      ok: false, doMes,
+      entradas: soma(doMes.filter(l => l.tipo === 'entrada')),
+      saidas: soma(doMes.filter(l => l.tipo === 'saida')),
+      caixa: doMes, itens: [], plano: [], destePlano: [], saiFatura: 0, calculado: 0, reg: null, cartao: null
+    };
+  }
+  const c = cartaoAtivo();
+  const itens = c ? pacote.itens.filter(l => l.cartao_id === c.id) : pacote.itens;
+  const calculado = soma(itens, l => (l.estorno || l.antecipado) ? -Number(l.valor) : Number(l.valor));
+  const reg = pacote.faturas.find(f => c && f.cartao_id === c.id && mesDe(String(f.mes)) === mes) || null;
+  const plano = parcelasDa(reg);
+  const saiFatura = plano.length ? (Number(reg.valor_pago) || 0) : Math.round(calculado * 100) / 100;
+  const destePlano = pacote.faturas.flatMap(parcelasDa).filter(p => mesDe(p.mes) === mes);
+  const parc = soma(destePlano, p => p.valor);
+  const entradas = soma(doMes.filter(l => l.tipo === 'entrada'));
+  const antigo = l => l.forma === 'cartao' && !l.fatura_mes && !l.antecipado && !l.estorno;
+  const vista = soma(doMes.filter(l => l.tipo === 'saida' && !l.antecipado && !l.estorno && (l.forma !== 'cartao' || antigo(l))));
+  const pagouAntes = soma(doMes.filter(l => l.antecipado));
+  const saidas = Math.round((vista + pagouAntes + saiFatura + parc) * 100) / 100;
+  const caixa = doMes.filter(l => l.tipo === 'entrada' || l.antecipado || (l.tipo === 'saida' && !l.estorno && (l.forma !== 'cartao' || antigo(l))));
+  return { ok: true, doMes, entradas, saidas, caixa, itens, calculado, reg, plano, saiFatura, destePlano, parc, cartao: c };
+}
+
 async function telaHoje(seq) {
   const hoje = hojeISO();
   const amanha = addDias(hoje, 1);
-  const [ags, lancs] = await Promise.all([
-    db.list('agendamentos'),
-    db.list('lancamentos', { gte: { data: st.mes }, lt: { data: addMeses(st.mes, 1) } })
-  ]);
+  const [ags, pacote] = await Promise.all([db.list('agendamentos'), dadosDoMes(st.mes)]);
   if (seq !== renderSeq) return;
+  const tot = contaMes(pacote, st.mes);
   const doDia = ags.filter(a => dia(a.data) === hoje && a.status !== 'cancelado')
     .sort((a, b) => String(a.hora).localeCompare(String(b.hora)));
   const deAmanha = ags.filter(a => dia(a.data) === amanha && (a.status === 'marcado' || a.status === 'confirmado'));
-  const aReceber = ags.filter(pendente).sort((a, b) => dia(a.data).localeCompare(dia(b.data)) || String(a.hora).localeCompare(String(b.hora)));
-  const entradas = soma(lancs.filter(l => l.tipo === 'entrada'));
-  const saidas = soma(lancs.filter(l => l.tipo === 'saida'));
+  const aReceber = ags.filter(vaiReceber).sort((a, b) => dia(a.data).localeCompare(dia(b.data)) || String(a.hora).localeCompare(String(b.hora)));
+  const entradas = tot.entradas;
+  const saidas = tot.saidas;
   casca('Hoje', `
     <div class="hero"><img src="logo.png" alt="Carro clássico"><div class="txt"><h2>Lava Jato</h2><p>${esc(nomeDia(hoje))}</p></div></div>
     ${MODO_TESTE ? '<p class="dica">Os dados ficam só neste aparelho, até ligar o banco.</p>' : ''}
@@ -294,7 +357,7 @@ async function telaHoje(seq) {
           <div class="sub">${esc(nomeDia(a.data))} · ${esc(a.servico)} · ${dinheiro(a.valor)}</div></div>
         <button type="button" class="botao pq" data-conc="${a.id}">Recebeu</button>
       </div>`).join('')}
-      <p class="dica">Fica aqui até ele pagar. Aí entra no caixa.</p></div>` : ''}
+      <p class="dica">Horário que já passou e não foi cancelado fica aqui, até você marcar. Quando receber, entra no caixa.</p></div>` : ''}
     <div class="card"><h2>Horários de hoje</h2>
       ${doDia.map(a => linhaAg(a, true)).join('') || '<div class="vazio">Nenhum horário hoje.</div>'}
       <button type="button" class="botao bloco" id="b-novo" style="margin-top:8px">Novo horário</button>
@@ -508,9 +571,10 @@ async function abrirAgendamento(atual) {
       <div class="campo"><span class="rotulo">Serviços</span><div class="chips" id="servicos"></div>
         <p class="dica">Pode marcar mais de um. Em Preços dá para colocar o valor nos que já existem.</p></div>
       <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
-      ${existente ? `<div class="campo"><span class="rotulo">Situação</span><div class="chips" id="status">${chips(Object.entries(STATUS).filter(([id]) => id !== 'feito'), o.status === 'feito' ? '' : o.status, 'st')}</div></div>
+      ${existente ? `<div class="campo"><span class="rotulo">Só se não aconteceu</span><div class="chips" id="status">${chips([['faltou', 'Faltou'], ['cancelado', 'Cancelado']], o.status, 'st')}</div>
+        <p class="dica">O horário fica marcado. Se o dia passar e não cancelar, ele vai para A receber.</p></div>
         ${pago(existente) ? `<p class="dica">Pago no ${esc(formaNome(existente.forma))}. Já entrou no caixa.</p>` : `<button type="button" class="botao bloco" id="b-conc">Concluir</button>
-        <p class="dica">Escolhe como pagou e toca em Salvar. Receber depois fica no canto.</p>`}` : '<p class="dica">O pagamento fica para o fim do serviço.</p>'}
+        <p class="dica">Escolhe como pagou e toca em Salvar. Receber depois fica no canto.</p>`}` : '<p class="dica">O pagamento fica para o fim do serviço. Se o dia passar sem cancelar, fica em A receber.</p>'}
       <button class="botao agenda">Salvar</button>
     </form>
     ${existente ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir horário</button>' : ''}`, (m, fechar) => {
@@ -558,10 +622,6 @@ async function abrirAgendamento(atual) {
       }
       preencherContato(escolhido);
     };
-    const liga = (sel, campo) => $$('[' + sel + ']', m).forEach(b => b.onclick = () => {
-      o[campo] = b.dataset[campo === 'forma' ? 'forma' : 'st'];
-      b.parentElement.querySelectorAll('.chip').forEach(c => c.classList.toggle('on', c === b));
-    });
     const desenharServicos = () => {
       $('#servicos', m).innerHTML = servicos.map((s, i) => {
         const tem = s.preco != null && s.preco !== '' && !isNaN(Number(s.preco));
@@ -590,14 +650,19 @@ async function abrirAgendamento(atual) {
       });
     };
     desenharServicos();
-    liga('data-st', 'status');
+    $$('[data-st]', m).forEach(b => b.onclick = () => {
+      o.status = o.status === b.dataset.st ? 'marcado' : b.dataset.st;
+      $$('[data-st]', m).forEach(c => c.classList.toggle('on', c.dataset.st === o.status));
+    });
     const gravar = async () => {
       if (!o.escolhidos.length) { toast('Escolha pelo menos um serviço.'); return null; }
       const cliente = await garantirCliente(clientes, o);
+      let status = o.status || 'marcado';
+      if (status === 'confirmado') status = 'marcado';
+      if (status !== 'faltou' && status !== 'cancelado' && status !== 'feito') status = 'marcado';
       const dados = {
         cliente_id: cliente?.id || null, nome: o.nome, telefone: o.telefone, carro: o.carro,
-        data: o.data, hora: o.hora, servico: o.escolhidos.join(' · '), valor: o.valor,
-        status: o.status === 'feito' ? (existente?.status || 'marcado') : (o.status || 'marcado')
+        data: o.data, hora: o.hora, servico: o.escolhidos.join(' · '), valor: o.valor, status
       };
       if (!dados.servico) return null;
       if (existente) return db.update('agendamentos', existente.id, dados);
@@ -710,59 +775,240 @@ function abrirConcluir(ag) {
   }, jaPendente ? '' : '<button type="button" class="botao pq sec" id="b-pend">Receber depois</button>');
 }
 
+function subLanc(l) {
+  const extra = l.estorno ? ' · estorno' : (l.antecipado ? ' · pagou antes' : (l.total_parcelas > 1 ? ` · parcela ${l.parcela}/${l.total_parcelas}` : ''));
+  return `${esc(nomeDia(l.data))} · ${esc(formaNome(l.forma))}${extra}`;
+}
+
 async function telaCaixa(seq) {
-  const lancs = await db.list('lancamentos', { gte: { data: st.mes }, lt: { data: addMeses(st.mes, 1) } });
+  const pacote = await dadosDoMes(st.mes);
   if (seq !== renderSeq) return;
-  lancs.sort((a, b) => dia(b.data).localeCompare(dia(a.data)) || (b.criado_em || '').localeCompare(a.criado_em || ''));
-  const vis = lancs.filter(l => st.filtro === 'todos' || l.tipo === st.filtro);
-  const entradas = soma(lancs.filter(l => l.tipo === 'entrada'));
-  const saidas = soma(lancs.filter(l => l.tipo === 'saida'));
+  const tot = contaMes(pacote, st.mes);
+  const { entradas, saidas, caixa, itens, calculado, reg, plano, saiFatura, destePlano, cartao } = tot;
+  const movimentos = [...caixa];
+  movimentos.sort((a, b) => dia(b.data).localeCompare(dia(a.data)) || (b.criado_em || '').localeCompare(a.criado_em || ''));
+  const querEnt = st.filtro === 'entrada';
+  const querSai = st.filtro === 'saida';
+  const vis = movimentos.filter(l => st.filtro === 'todos' || (querEnt ? l.tipo === 'entrada' && !l.antecipado : (l.tipo === 'saida' || l.antecipado)));
   const porCat = {};
-  for (const l of lancs.filter(x => x.tipo === 'saida')) porCat[l.categoria_id || ''] = (porCat[l.categoria_id || ''] || 0) + Number(l.valor);
+  const paraBarras = tot.ok
+    ? [
+      ...pacote.doMes.filter(l => l.tipo === 'saida' && !l.estorno && !l.antecipado && (l.forma !== 'cartao' || !l.fatura_mes)),
+      ...pacote.doMes.filter(l => l.antecipado),
+      ...(plano.length ? [] : itens.filter(l => !l.estorno && !l.antecipado))
+    ]
+    : pacote.doMes.filter(l => l.tipo === 'saida');
+  for (const l of paraBarras) porCat[l.categoria_id || ''] = (porCat[l.categoria_id || ''] || 0) + Number(l.valor);
+  if (tot.ok && plano.length && saiFatura > 0) porCat.fatura = (porCat.fatura || 0) + saiFatura;
+  if (tot.ok && tot.parc > 0) porCat.parcela = (porCat.parcela || 0) + tot.parc;
   const max = Math.max(0, ...Object.values(porCat));
-  const barras = Object.entries(porCat).sort((a, b) => b[1] - a[1]).map(([id, v]) => {
-    const c = cat(id);
-    return `<div style="margin-bottom:8px"><div class="sec-tit"><span>${esc(c?.nome || 'Sem categoria')}</span><b>${dinheiro(v)}</b></div>
-      <div class="barra"><div style="width:${max ? Math.max(4, v / max * 100) : 0}%;background:${c?.cor || '#94a3b8'}"></div></div></div>`;
-  }).join('');
+  const nomeBarra = id => id === 'fatura' ? 'Fatura, o que pagou agora' : (id === 'parcela' ? 'Parcela da fatura' : (cat(id)?.nome || 'Sem categoria'));
+  const corBarra = id => id === 'fatura' || id === 'parcela' ? '#7c3aed' : (cat(id)?.cor || '#94a3b8');
+  const barras = Object.entries(porCat).sort((a, b) => b[1] - a[1]).map(([id, v]) =>
+    `<div style="margin-bottom:8px"><div class="sec-tit"><span>${esc(nomeBarra(id))}</span><b>${dinheiro(v)}</b></div>
+      <div class="barra"><div style="width:${max ? Math.max(4, v / max * 100) : 0}%;background:${corBarra(id)}"></div></div></div>`).join('');
+  const linhaMov = l => `<div class="linha clicavel" data-l="${l.id}">
+    <span class="bolinha" style="background:${cat(l.categoria_id)?.cor || '#94a3b8'}"></span>
+    <div class="info"><div class="tit">${esc(l.descricao)}</div><div class="sub">${subLanc(l)}</div></div>
+    <div class="valor ${l.tipo === 'entrada' && !l.antecipado ? 'pos' : 'neg'}">${l.tipo === 'entrada' && !l.antecipado ? '' : '−'}${dinheiro(l.valor)}</div>
+  </div>`;
+  const extras = [];
+  if (tot.ok && !querEnt && saiFatura > 0) {
+    extras.push(`<div class="linha"><span class="bolinha" style="background:#7c3aed"></span>
+      <div class="info"><div class="tit">${plano.length ? 'Paguei agora da fatura' : 'Fatura do cartão'}</div>
+        <div class="sub">${esc(nomeMes(st.mes))}${plano.length ? ` · restam ${plano.length} vezes` : ''}</div></div>
+      <div class="valor neg">−${dinheiro(saiFatura)}</div></div>`);
+  }
+  if (tot.ok && !querSai && saiFatura < 0) {
+    extras.push(`<div class="linha"><span class="bolinha" style="background:#16a34a"></span>
+      <div class="info"><div class="tit">Estorno maior que a fatura</div><div class="sub">${esc(nomeMes(st.mes))}</div></div>
+      <div class="valor pos">${dinheiro(Math.abs(saiFatura))}</div></div>`);
+  }
+  if (tot.ok && !querEnt) {
+    for (const p of destePlano) {
+      extras.push(`<div class="linha"><span class="bolinha" style="background:#7c3aed"></span>
+        <div class="info"><div class="tit">Parcela da fatura</div><div class="sub">${p.i}/${p.n}</div></div>
+        <div class="valor neg">−${dinheiro(p.valor)}</div></div>`);
+    }
+  }
+  const listaHtml = [...vis.map(linhaMov), ...extras].join('') || '<div class="vazio">Nada neste mês.</div>';
+  const faturaHtml = tot.ok ? cartaoFaturaHtml(cartao, itens, calculado, reg, plano) : '';
   casca('Caixa', `
     <div class="kpis">
       <div class="kpi"><div class="rot">Entrou</div><div class="val pos">${dinheiro(entradas)}</div></div>
       <div class="kpi"><div class="rot">Saiu</div><div class="val neg">${dinheiro(saidas)}</div></div>
       <div class="kpi saldo"><div class="rot">Saldo</div><div class="val ${entradas - saidas >= 0 ? 'pos' : 'neg'}">${dinheiro(entradas - saidas)}</div></div>
     </div>
+    ${tot.ok ? '<p class="dica">Compra no cartão conta no mês em que a fatura vence. Estorno e pagamento adiantado diminuem essa fatura.</p>' : '<p class="dica">Para estorno, adiantamento e parcelas, cole o SQL do cartão no banco do lava-jato.</p>'}
     <div class="chips" style="margin-bottom:12px">
       ${[['todos', 'Tudo'], ['entrada', 'Entrou'], ['saida', 'Saiu']].map(([id, rot]) =>
         `<button type="button" class="chip ${st.filtro === id ? 'on' : ''}" data-filtro="${id}">${rot}</button>`).join('')}
     </div>
-    <div class="card">
-      ${vis.map(l => `<div class="linha clicavel" data-l="${l.id}">
-        <span class="bolinha" style="background:${cat(l.categoria_id)?.cor || '#94a3b8'}"></span>
-        <div class="info"><div class="tit">${esc(l.descricao)}</div>
-          <div class="sub">${esc(nomeDia(l.data))} · ${esc(formaNome(l.forma))}</div></div>
-        <div class="valor ${l.tipo === 'entrada' ? 'pos' : 'neg'}">${l.tipo === 'saida' ? '−' : ''}${dinheiro(l.valor)}</div>
-      </div>`).join('') || '<div class="vazio">Nada neste mês.</div>'}
-    </div>
+    <div class="card">${listaHtml}</div>
+    ${faturaHtml}
     ${barras ? `<div class="card"><h2>Para onde saiu</h2>${barras}</div>` : ''}
     <div class="acoes">
       <button type="button" class="botao" id="b-ent">Entrou</button>
       <button type="button" class="botao sec" id="b-sai">Saiu</button>
     </div>`, true);
   $$('[data-filtro]').forEach(b => b.onclick = () => { st.filtro = b.dataset.filtro; render(); });
-  $$('[data-l]').forEach(el => el.onclick = () => abrirLancamento(lancs.find(l => l.id === el.dataset.l)));
+  $$('[data-l]').forEach(el => el.onclick = () => abrirLancamento([...caixa, ...itens].find(l => l.id === el.dataset.l)));
   $('#b-ent').onclick = () => abrirLancamento(null, 'entrada');
   $('#b-sai').onclick = () => abrirLancamento(null, 'saida');
+  ligarFatura(cartao, reg, plano);
 }
 
-function abrirLancamento(atual, tipoInicial) {
-  const o = {
+function cartaoFaturaHtml(cartao, itens, calculado, reg, plano) {
+  if (!cartao) {
+    return `<div class="card"><h2>Cartão</h2>
+      <p class="dica">Para parcelar, estornar ou pagar antes, cadastre o dia que o cartão fecha e o dia que vence.</p>
+      <button type="button" class="botao bloco" id="b-cartao">Cadastrar cartão</button></div>`;
+  }
+  const itensHtml = itens.map(l => `<div class="linha clicavel" data-l="${l.id}">
+    <div class="info"><div class="tit">${esc(l.descricao)}</div>
+      <div class="sub">${l.estorno ? 'Estorno · ' : (l.antecipado ? 'Pagou antes · ' : '')}${esc(nomeDia(l.data))}${l.total_parcelas > 1 ? ` · parcela ${l.parcela}/${l.total_parcelas}` : ''}</div></div>
+    <div class="valor ${l.estorno || l.antecipado ? 'pos' : 'neg'}">${l.estorno || l.antecipado ? '−' : ''}${dinheiro(l.valor)}</div>
+  </div>`).join('');
+  const planoHtml = plano.length ? `
+    <p class="dica">Pagou ${dinheiro(reg.valor_pago)} agora. ${plano.length} vezes de ${dinheiro(plano[0].valor)}, a primeira em ${esc(nomeMes(plano[0].mes))}.</p>
+    <button type="button" class="botao sec bloco" id="b-desfazer">Desfazer parcelamento</button>` : `
+    <p class="dica">Pagou só uma parte da fatura? O valor de cada parcela se repete. A primeira pode ser no mês que vem.</p>
+    <label class="campo"><span>Paguei agora</span><input id="f-pago" inputmode="decimal" placeholder="0,00"></label>
+    <label class="campo"><span>Quantas vezes o resto</span><input id="f-vezes" inputmode="numeric" placeholder="Ex.: 6"></label>
+    <label class="campo"><span>Mês da primeira parcela</span><input id="f-inicio" type="month" value="${addMeses(st.mes, 1).slice(0, 7)}"></label>
+    <label class="campo"><span>Valor de cada parcela</span><input id="f-cada" inputmode="decimal" placeholder="com juros, se tiver"></label>
+    <button type="button" class="botao bloco" id="b-parcelar">Lançar parcelas da fatura</button>`;
+  return `<div class="card"><h2>Fatura · ${esc(nomeMes(st.mes))}</h2>
+    <p class="dica">${esc(cartao.nome)} fecha dia ${cartao.dia_fechamento} e vence dia ${cartao.dia_vencimento}. Total lançado: <b>${dinheiro(calculado)}</b>. Esse total entra uma vez no Saiu. A lista só mostra o que compõe a fatura.</p>
+    ${itensHtml || '<div class="vazio">Nenhuma compra nesta fatura.</div>'}
+    ${planoHtml}
+    <button type="button" class="botao sec bloco" id="b-cartao" style="margin-top:8px">Dias do cartão</button></div>`;
+}
+
+function ligarFatura(cartao, reg) {
+  const bc = $('#b-cartao');
+  if (bc) bc.onclick = () => pedirCartao(cartao, () => render());
+  const des = $('#b-desfazer');
+  if (des && reg) des.onclick = async () => {
+    if (!await confirmar('Desfazer o parcelamento desta fatura?')) return;
+    await tentar(() => db.update('faturas', reg.id, {
+      valor_pago: null, parcelado_vezes: null, parcelado_inicio: null, parcelado_resto: null, parcelado_valores: null
+    }));
+    toast('Parcelamento desfeito');
+    render();
+  };
+  const bp = $('#b-parcelar');
+  if (!bp || !cartao) return;
+  bp.onclick = async () => {
+    const pago = lerValor($('#f-pago').value);
+    const vezes = Math.round(Number(String($('#f-vezes').value || '').replace(/\D/g, '')) || 0);
+    const inicio = $('#f-inicio').value;
+    const cada = lerValor($('#f-cada').value);
+    if (!(pago > 0)) return toast('Escreva quanto pagou agora.');
+    if (vezes < 2 || vezes > 24) return toast('As parcelas vão de 2 a 24.');
+    if (!inicio) return toast('Escolha o mês da primeira parcela.');
+    if (!(cada > 0)) return toast('Escreva o valor de cada parcela.');
+    const resto = Math.round(cada * vezes * 100) / 100;
+    const vals = Array.from({ length: vezes }, () => cada);
+    try {
+      await tentar(() => salvarFatura(cartao.id, st.mes, {
+        valor_pago: pago, parcelado_vezes: vezes, parcelado_inicio: inicio + '-01',
+        parcelado_resto: resto, parcelado_valores: vals
+      }));
+    } catch { return; }
+    toast('Parcelas da fatura lançadas');
+    render();
+  };
+}
+
+async function salvarFatura(cartaoId, mes, patch) {
+  const [existente] = await db.list('faturas', { eq: { cartao_id: cartaoId, mes } });
+  if (existente) return db.update('faturas', existente.id, patch);
+  return (await db.insert('faturas', [{ cartao_id: cartaoId, mes, ...patch }]))[0];
+}
+
+function pedirCartao(atual, aoSalvar) {
+  abrirModal(atual ? 'Dias do cartão' : 'Cartão', `
+    <form id="mf">
+      <label class="campo"><span>Nome</span><input name="nome" required value="${esc(atual?.nome || 'Cartão')}"></label>
+      <label class="campo"><span>Dia que fecha</span><input name="fech" inputmode="numeric" required value="${atual?.dia_fechamento || ''}" placeholder="Ex.: 1"></label>
+      <label class="campo"><span>Dia que vence</span><input name="venc" inputmode="numeric" required value="${atual?.dia_vencimento || ''}" placeholder="Ex.: 10"></label>
+      <p class="dica">Compra no dia do fechamento ou depois entra na fatura seguinte.</p>
+      <button class="botao bloco">Salvar</button>
+    </form>`, (m, fechar) => {
+    $('#mf', m).onsubmit = async e => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const nome = String(fd.get('nome') || '').trim();
+      const fech = Number(fd.get('fech'));
+      const venc = Number(fd.get('venc'));
+      if (!nome || !(fech >= 1 && fech <= 31) || !(venc >= 1 && venc <= 31)) return toast('Preencha o nome e os dias, de 1 a 31.');
+      const dados = { nome, dia_fechamento: fech, dia_vencimento: venc, cor: '#7c3aed', ativo: true };
+      try {
+        await tentar(() => atual ? db.update('cartoes', atual.id, dados) : db.insert('cartoes', [dados]));
+      } catch { return; }
+      await carregarCartoes();
+      fechar();
+      toast('Cartão salvo');
+      aoSalvar();
+    };
+  });
+}
+
+function linhasCartao(o, cartao) {
+  const base = {
+    tipo: 'saida', data: o.data, descricao: o.descricao, categoria_id: o.categoria_id || null,
+    forma: 'cartao', cartao_id: cartao.id
+  };
+  if (o.antecipado) {
+    const fatura = o.fatura_mes ? mesDe(o.fatura_mes) : mesFatura(o.data, cartao);
+    return [{ ...base, valor: o.valor, fatura_mes: fatura, compra_id: null, parcela: 1, total_parcelas: 1, estorno: false, antecipado: true }];
+  }
+  if (o.estorno) {
+    const fatura = o.fatura_mes ? mesDe(o.fatura_mes) : mesFatura(o.data, cartao);
+    return [{ ...base, valor: o.valor, fatura_mes: fatura, compra_id: null, parcela: 1, total_parcelas: 1, estorno: true, antecipado: false }];
+  }
+  const m0 = mesFatura(o.data, cartao);
+  const n = Math.max(1, Math.min(24, Number(o.parcelas) || 1));
+  const compra_id = crypto.randomUUID();
+  return dividir(o.valor, n).map((v, i) => ({
+    ...base, valor: v, fatura_mes: addMeses(m0, i), compra_id, parcela: i + 1, total_parcelas: n, estorno: false, antecipado: false
+  }));
+}
+
+function textoCartao(o, cartao) {
+  if (!cartao || !o.data) return '';
+  if (o.estorno) return `Diminui a fatura de <b>${esc(nomeMes(o.fatura_mes || mesFatura(o.data, cartao)))}</b>. Não entra como dinheiro que entrou.`;
+  if (o.antecipado) return `Sai do caixa neste dia e diminui a fatura de <b>${esc(nomeMes(o.fatura_mes || mesFatura(o.data, cartao)))}</b>.`;
+  const m0 = mesFatura(o.data, cartao);
+  const n = Math.max(1, Number(o.parcelas) || 1);
+  const vals = !isNaN(Number(o.valor)) && Number(o.valor) > 0 ? dividir(Number(o.valor), n) : null;
+  const ultima = addMeses(m0, n - 1);
+  return `Cai na fatura de <b>${esc(nomeMes(m0))}</b>${n > 1 ? `, última em <b>${esc(nomeMes(ultima))}</b>` : ''}${vals && n > 1 ? ` · ${n}x de <b>${dinheiro(vals[n - 1])}</b>` : ''}. O valor é o total da compra.`;
+}
+
+async function abrirLancamento(atual, tipoInicial, rascunho) {
+  if (atual?.compra_id && !rascunho) {
+    try {
+      const grupo = await db.list('lancamentos', { eq: { compra_id: atual.compra_id } });
+      if (grupo.length) atual = { ...atual, valor: soma(grupo), parcelas: atual.total_parcelas || grupo.length };
+    } catch { /* compra antiga, sem o campo */ }
+  }
+  const cartao = cartaoAtivo();
+  const o = rascunho || {
     tipo: atual?.tipo || tipoInicial || 'saida',
     descricao: atual?.descricao || '',
     valor: atual?.valor ?? '',
     data: dia(atual?.data) || hojeISO(),
     forma: atual?.forma || 'pix',
-    categoria_id: atual?.categoria_id || null
+    categoria_id: atual?.categoria_id || null,
+    parcelas: atual?.total_parcelas || atual?.parcelas || 1,
+    estorno: !!atual?.estorno,
+    antecipado: !!atual?.antecipado,
+    fatura_mes: atual?.fatura_mes ? mesDe(String(atual.fatura_mes)) : (cartao && atual?.data ? mesFatura(dia(atual.data), cartao) : null)
   };
+  const ehCartao = o.tipo === 'saida' && o.forma === 'cartao';
+  const especial = ehCartao && (o.estorno || o.antecipado);
   const desenharCats = m => {
     const cats = st.cats.filter(c => c.tipo === o.tipo);
     if (!cats.some(c => c.id === o.categoria_id)) o.categoria_id = cats[0]?.id || null;
@@ -772,42 +1018,104 @@ function abrirLancamento(atual, tipoInicial) {
       desenharCats(m);
     });
   };
+  const opcoesParc = Array.from({ length: 24 }, (_, i) => i + 1)
+    .map(n => `<option value="${n}" ${Number(o.parcelas) === n ? 'selected' : ''}>${n === 1 ? 'À vista (1x)' : n + 'x'}</option>`).join('');
   abrirModal(atual ? 'Lançamento' : (o.tipo === 'entrada' ? 'Entrou' : 'Saiu'), `
     <form id="mf">
       <div class="chips" style="margin-bottom:14px" id="tipos">
         <button type="button" class="chip ${o.tipo === 'entrada' ? 'on' : ''}" data-tipo="entrada">Entrou</button>
         <button type="button" class="chip ${o.tipo === 'saida' ? 'on' : ''}" data-tipo="saida">Saiu</button>
       </div>
-      <label class="campo"><span>Valor</span><input name="valor" inputmode="decimal" required value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
-      <label class="campo"><span>Descrição</span><input name="descricao" maxlength="80" value="${esc(o.descricao)}" placeholder="Ex.: shampoo"></label>
-      <label class="campo"><span>Data</span><input name="data" type="date" required value="${esc(o.data)}"></label>
+      <label class="campo"><span>${ehCartao && !especial && Number(o.parcelas) > 1 ? 'Valor total da compra' : 'Valor'}</span>
+        <input name="valor" inputmode="decimal" required value="${esc(valorParaCampo(o.valor))}" placeholder="0,00"></label>
+      <label class="campo"><span>Descrição</span><input name="descricao" maxlength="80" value="${esc(o.descricao)}" placeholder="${o.estorno ? 'Ex.: estorno da loja' : (o.antecipado ? 'Ex.: paguei antes de fechar' : 'Ex.: shampoo')}"></label>
+      <label class="campo"><span>${o.estorno ? 'Data do estorno' : (o.antecipado ? 'Data do pagamento' : (ehCartao ? 'Data da compra' : 'Data'))}</span>
+        <input name="data" type="date" required value="${esc(o.data)}"></label>
+      ${especial ? `<label class="campo"><span>Fatura que diminui</span><input name="fatura" type="month" value="${esc((o.fatura_mes || (cartao ? mesFatura(o.data, cartao) : st.mes)).slice(0, 7))}"></label>` : ''}
       <div class="campo"><span class="rotulo">Categoria</span><div class="chips" id="cats"></div></div>
-      <div class="campo"><span class="rotulo">Pagamento</span><div class="chips" id="formas">${chips(FORMAS, o.forma, 'forma')}</div></div>
+      <div class="campo"><span class="rotulo">Pagamento</span>
+        <div class="chips" id="formas">${chips(FORMAS, o.forma, 'forma')}${ehCartao ? `<button type="button" class="chip ${o.estorno ? 'on' : ''}" id="b-estorno">Estorno</button><button type="button" class="chip ${o.antecipado ? 'on' : ''}" id="b-antes">Paguei antes</button>` : ''}</div>
+      </div>
+      ${ehCartao && !especial ? `<label class="campo"><span>Parcelas</span><select name="parcelas">${opcoesParc}</select></label>` : ''}
+      ${ehCartao && cartao ? `<p class="dica" id="info-cartao">${textoCartao(o, cartao)}</p>` : ''}
+      ${ehCartao && !cartao ? '<p class="dica">Falta cadastrar o dia que o cartão fecha e o dia que vence. Ao salvar, isso abre.</p>' : ''}
       <button class="botao bloco">Salvar</button>
     </form>
     ${atual ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir</button>' : ''}`, (m, fechar) => {
     desenharCats(m);
+    const ler = () => {
+      const fd = new FormData($('#mf', m));
+      o.valor = lerValor(fd.get('valor'));
+      o.descricao = String(fd.get('descricao') || '').trim();
+      o.data = fd.get('data');
+      if (fd.get('parcelas')) o.parcelas = Number(fd.get('parcelas'));
+      if (fd.get('fatura')) o.fatura_mes = fd.get('fatura') ? fd.get('fatura') + '-01' : null;
+    };
+    const reabrir = () => { fechar(); abrirLancamento(atual, tipoInicial, o); };
     $$('[data-tipo]', m).forEach(b => b.onclick = () => {
+      ler();
       o.tipo = b.dataset.tipo;
-      $$('[data-tipo]', m).forEach(c => c.classList.toggle('on', c === b));
-      desenharCats(m);
+      if (o.tipo === 'entrada') { o.estorno = false; o.antecipado = false; o.parcelas = 1; if (o.forma === 'cartao') o.forma = 'pix'; }
+      reabrir();
     });
+    $$('[data-cat]', m).forEach(() => {});
     $$('[data-forma]', m).forEach(b => b.onclick = () => {
+      ler();
       o.forma = b.dataset.forma;
-      $$('[data-forma]', m).forEach(c => c.classList.toggle('on', c === b));
+      if (o.forma !== 'cartao') { o.estorno = false; o.antecipado = false; o.parcelas = 1; }
+      else if (!cartaoAtivo()) { fechar(); pedirCartao(null, () => abrirLancamento(atual, tipoInicial, o)); return; }
+      reabrir();
     });
+    const be = $('#b-estorno', m);
+    if (be) be.onclick = () => {
+      ler();
+      o.estorno = !o.estorno;
+      if (o.estorno) { o.antecipado = false; o.parcelas = 1; if (cartao && o.data) o.fatura_mes = mesFatura(o.data, cartao); }
+      reabrir();
+    };
+    const ba = $('#b-antes', m);
+    if (ba) ba.onclick = () => {
+      ler();
+      o.antecipado = !o.antecipado;
+      if (o.antecipado) { o.estorno = false; o.parcelas = 1; if (cartao && o.data) o.fatura_mes = mesFatura(o.data, cartao); }
+      reabrir();
+    };
+    const sel = $('[name=parcelas]', m);
+    if (sel) sel.onchange = () => { ler(); reabrir(); };
+    const dataInp = $('[name=data]', m);
+    if (dataInp && ehCartao) dataInp.onchange = () => { ler(); if ((o.estorno || o.antecipado) && cartao) o.fatura_mes = mesFatura(o.data, cartao); reabrir(); };
     $('#mf', m).onsubmit = async e => {
       e.preventDefault();
-      const fd = new FormData(e.target);
-      const valor = lerValor(fd.get('valor'));
-      if (!valor || valor <= 0) return toast('Escreva um valor.');
-      let descricao = String(fd.get('descricao') || '').trim();
-      if (!descricao) descricao = cat(o.categoria_id)?.nome || (o.tipo === 'entrada' ? 'Entrada' : 'Saída');
+      ler();
+      if (!o.valor || o.valor <= 0) return toast('Escreva um valor.');
+      if (!o.data) return toast('Escolha a data.');
+      if (!o.descricao) o.descricao = cat(o.categoria_id)?.nome || (o.estorno ? 'Estorno' : (o.antecipado ? 'Paguei antes' : (o.tipo === 'entrada' ? 'Entrada' : 'Saída')));
+      const card = cartaoAtivo();
+      if (o.tipo === 'saida' && o.forma === 'cartao' && !card) {
+        fechar();
+        pedirCartao(null, () => abrirLancamento(atual, tipoInicial, o));
+        return;
+      }
+      if ((o.estorno || o.antecipado) && !o.fatura_mes) return toast('Escolha a fatura que diminui.');
       const btn = $('button.botao.bloco', e.target);
       btn.disabled = true;
-      const dados = { tipo: o.tipo, data: fd.get('data'), descricao, categoria_id: o.categoria_id, valor, forma: o.forma };
       try {
-        await tentar(() => atual ? db.update('lancamentos', atual.id, dados) : db.insert('lancamentos', [dados]));
+        await tentar(async () => {
+          if (o.tipo === 'saida' && o.forma === 'cartao') {
+            const linhas = linhasCartao(o, card);
+            await db.insert('lancamentos', linhas);
+            if (atual?.compra_id) await db.remove('lancamentos', { eq: { compra_id: atual.compra_id } });
+            else if (atual) await db.remove('lancamentos', { eq: { id: atual.id } });
+            return;
+          }
+          const dados = { tipo: o.tipo, data: o.data, descricao: o.descricao, categoria_id: o.categoria_id, valor: o.valor, forma: o.forma };
+          if (atual?.compra_id) {
+            await db.insert('lancamentos', [dados]);
+            await db.remove('lancamentos', { eq: { compra_id: atual.compra_id } });
+            return;
+          }
+          return atual ? db.update('lancamentos', atual.id, dados) : db.insert('lancamentos', [dados]);
+        });
       } catch { btn.disabled = false; return; }
       fechar();
       toast('Salvo no caixa');
@@ -815,8 +1123,12 @@ function abrirLancamento(atual, tipoInicial) {
     };
     const exc = $('#b-exc', m);
     if (exc) exc.onclick = async () => {
-      if (!await confirmar('Excluir este lançamento?')) return;
-      await tentar(() => db.remove('lancamentos', { eq: { id: atual.id } }), 'Não foi possível excluir');
+      const n = atual.total_parcelas || atual.parcelas || 1;
+      const msg = atual.compra_id && n > 1 ? `Excluir a compra e as ${n} parcelas?` : 'Excluir este lançamento?';
+      if (!await confirmar(msg)) return;
+      await tentar(() => atual.compra_id
+        ? db.remove('lancamentos', { eq: { compra_id: atual.compra_id } })
+        : db.remove('lancamentos', { eq: { id: atual.id } }), 'Não foi possível excluir');
       fechar();
       render();
     };
