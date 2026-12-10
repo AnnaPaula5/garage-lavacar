@@ -94,7 +94,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 label.campo { display: block; margin-bottom: 14px; }
 label.campo > span, .rotulo { display: block; font-size: .82rem; color: var(--suave); margin-bottom: 5px; }
-input[type=text], input[type=email], input[type=password], input[type=date], input[type=time], input[type=tel], select {
+input[type=text], input[type=email], input[type=password], input[type=date], input[type=month], input[type=time], input[type=tel], select {
   width: 100%; padding: 11px 12px; border: 1px solid var(--linha); border-radius: 10px; background: var(--card); }
 input:focus, select:focus { outline: 2px solid var(--primaria); outline-offset: -1px; }
 .chips { display: flex; flex-wrap: wrap; gap: 7px; }

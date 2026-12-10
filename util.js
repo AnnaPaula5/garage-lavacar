@@ -15,6 +15,20 @@ export function addMeses(mesISO, n) {
   const d = new Date(y, m - 1 + n, 1);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-01`;
 }
+export const diasNoMes = mesISO => { const [y, m] = String(mesISO).split('-').map(Number); return new Date(y, m, 0).getDate(); };
+export const diaNoMes = (mesISO, dia) => String(mesISO).slice(0, 8) + pad(Math.min(dia, diasNoMes(mesISO)));
+export function mesFatura(dataISO, cartao) {
+  const dia = Number(String(dataISO).slice(8, 10));
+  let fechamento = mesDe(dataISO);
+  if (dia >= Math.min(cartao.dia_fechamento, diasNoMes(fechamento))) fechamento = addMeses(fechamento, 1);
+  return cartao.dia_vencimento > cartao.dia_fechamento ? fechamento : addMeses(fechamento, 1);
+}
+export const mesFechamento = (mesVenc, cartao) => cartao.dia_vencimento > cartao.dia_fechamento ? mesVenc : addMeses(mesVenc, -1);
+export function dividir(total, n) {
+  const cent = Math.round(total * 100);
+  const base = Math.floor(cent / n);
+  return Array.from({ length: n }, (_, i) => (base + (i === 0 ? cent - base * n : 0)) / 100);
+}
 
 const fmtMes = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric' });
 const fmtDia = new Intl.DateTimeFormat('pt-BR', { weekday: 'short', day: 'numeric', month: 'short' });
