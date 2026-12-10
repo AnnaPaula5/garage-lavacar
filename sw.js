@@ -1,4 +1,4 @@
-const CACHE = 'lava-jato-v23';
+const CACHE = 'lava-jato-v26';
 const CONTATO = 'lj-contato';
 const ARQUIVOS = ['./', 'index.html', 'styles.css', 'config.js', 'app.js', 'db.js', 'util.js',
   'manifest.webmanifest', 'logo.png', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
@@ -20,33 +20,42 @@ self.addEventListener('activate', e => {
 });
 function telLimpoSw(bruto) {
   let tel = String(bruto || '').replace(/\D/g, '');
+  if (tel.startsWith('00')) tel = tel.slice(2);
   if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
+  if (tel.startsWith('0') && tel.length >= 13) tel = tel.slice(3);
+  else if (tel.startsWith('0') && tel.length >= 11) tel = tel.slice(1);
+  else if ((tel.length === 12 || tel.length === 13) && /^[1-9]\d[1-9]\d/.test(tel)) tel = tel.slice(2);
+  if (tel.length === 10 && /^[1-9]\d[6-9]/.test(tel)) tel = tel.slice(0, 2) + '9' + tel.slice(2);
   return tel;
 }
 function lerContatoSw(bruto) {
-  const texto = String(bruto || '').replace(/\r/g, '');
+  const texto = String(bruto || '').replace(/\r/g, '').replace(/[ \t]*\[/g, '\n[');
   let nome = '';
   const tels = [];
-  if (/BEGIN:VCARD/i.test(texto)) {
-    const fn = texto.match(/^FN:(.+)$/im);
-    const n = texto.match(/^N:([^;\n]*);([^;\n]*)/im);
-    nome = fn ? fn[1].trim() : '';
-    if (!nome && n) nome = `${n[2]} ${n[1]}`.trim();
-    const re = /^TEL[^:]*:(.+)$/gim;
-    let achou;
-    while ((achou = re.exec(texto))) {
-      const tel = telLimpoSw(achou[1]);
-      if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
+  const tipo = rot => {
+    const s = String(rot || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    if (/^(nome|name|fn)$/.test(s)) return 'nome';
+    if (/num|tel|cel|fone|phone|whats/.test(s)) return 'tel';
+    return '';
+  };
+  for (const linha0 of texto.split('\n')) {
+    const linha = linha0.trim();
+    if (!linha) continue;
+    const col = linha.match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (col && tipo(col[1])) {
+      if (tipo(col[1]) === 'nome' && col[2].trim() && !nome) nome = col[2].trim();
+      if (tipo(col[1]) === 'tel') {
+        const tel = telLimpoSw(col[2]);
+        if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
+      }
+      continue;
     }
+    const tel = telLimpoSw(linha);
+    if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
+    else if (!nome) nome = linha;
   }
-  if (!tels.length) {
-    for (const linha of texto.split('\n').map(s => s.trim()).filter(Boolean)) {
-      const tel = telLimpoSw(linha);
-      if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
-      else if (!nome && linha.length > 1 && !/^https?:/i.test(linha) && !/BEGIN:|END:/i.test(linha)) nome = linha.slice(0, 80);
-    }
-  }
-  return { nome: nome.replace(/\\,/g, ',').slice(0, 80), telefone: tels[0] || '' };
+  nome = nome.replace(/^(\[[^\]]+\]\s*)+/, '').replace(/\\,/g, ',').trim().slice(0, 80);
+  return { nome, telefone: tels[0] || '' };
 }
 async function receberContato(request) {
   let nome = '';

@@ -171,7 +171,12 @@ function textosDe(v, saida, visto) {
 }
 function telLimpo(bruto) {
   let tel = String(bruto || '').replace(/\D/g, '');
+  if (tel.startsWith('00')) tel = tel.slice(2);
   if (tel.startsWith('55') && tel.length > 11) tel = tel.slice(2);
+  if (tel.startsWith('0') && tel.length >= 13) tel = tel.slice(3);
+  else if (tel.startsWith('0') && tel.length >= 11) tel = tel.slice(1);
+  else if ((tel.length === 12 || tel.length === 13) && /^[1-9]\d[1-9]\d/.test(tel)) tel = tel.slice(2);
+  if (tel.length === 10 && /^[1-9]\d[6-9]/.test(tel)) tel = tel.slice(0, 2) + '9' + tel.slice(2);
   return tel;
 }
 function dadosContato(c) {
@@ -191,30 +196,58 @@ function dadosContato(c) {
   tels.sort((a, b) => (b.length >= 11) - (a.length >= 11));
   return { nome: nomes[0] || '', tels };
 }
+function semAcento(s) {
+  return String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+function tipoRotulo(rot) {
+  const s = semAcento(rot).replace(/[\[\]]/g, '').trim();
+  if (/^(nome|name|fn)$/.test(s)) return 'nome';
+  if (/sobrenome/.test(s)) return 'sobre';
+  if (/num|tel|cel|fone|phone|whats/.test(s)) return 'tel';
+  return '';
+}
 function lerContatoTexto(bruto) {
-  const texto = String(bruto || '').replace(/\r/g, '');
+  const texto = String(bruto || '').replace(/\r/g, '').replace(/[ \t]*\[/g, '\n[');
   let nome = '';
+  let sobre = '';
   const tels = [];
-  if (/BEGIN:VCARD/i.test(texto)) {
-    const fn = texto.match(/^FN:(.+)$/im);
-    const n = texto.match(/^N:([^;\n]*);([^;\n]*)/im);
-    nome = fn ? fn[1].trim() : '';
-    if (!nome && n) nome = `${n[2]} ${n[1]}`.trim();
-    const re = /^TEL[^:]*:(.+)$/gim;
-    let achou;
-    while ((achou = re.exec(texto))) {
-      const tel = telLimpo(achou[1]);
+  const por = (tipo, valor) => {
+    const v = String(valor || '').trim();
+    if (!v) return;
+    if (tipo === 'nome' && !nome) nome = v;
+    else if (tipo === 'sobre') sobre = v;
+    else if (tipo === 'tel') {
+      const tel = telLimpo(v);
       if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
     }
-  }
-  if (!tels.length) {
-    for (const linha of texto.split('\n').map(s => s.trim()).filter(Boolean)) {
-      const tel = telLimpo(linha);
-      if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
-      else if (!nome && linha.length > 1 && !/^https?:/i.test(linha) && !/BEGIN:|END:/i.test(linha)) nome = linha.slice(0, 80);
+  };
+  let espera = '';
+  for (const linha0 of texto.split('\n')) {
+    const linha = linha0.trim();
+    if (!linha || /^begin:vcard/i.test(linha) || /^end:vcard/i.test(linha) || /^version:/i.test(linha)) continue;
+    const col = linha.match(/^\[([^\]]+)\]\s*(.*)$/);
+    if (col && tipoRotulo(col[1])) {
+      if (col[2].trim()) por(tipoRotulo(col[1]), col[2]);
+      else espera = tipoRotulo(col[1]);
+      continue;
     }
+    const dois = linha.match(/^([^:]{2,24}):\s*(.*)$/);
+    if (dois && tipoRotulo(dois[1])) {
+      if (dois[2].trim()) por(tipoRotulo(dois[1]), dois[2]);
+      else espera = tipoRotulo(dois[1]);
+      continue;
+    }
+    if (/^FN:/i.test(linha)) { por('nome', linha.slice(3)); continue; }
+    if (/^TEL/i.test(linha)) { por('tel', linha.split(':').pop()); continue; }
+    if (espera) { por(espera, linha); espera = ''; continue; }
+    const tel = telLimpo(linha);
+    if (tel.length >= 8 && tel.length <= 13) tels.push(tel);
+    else if (!nome && linha.length > 1 && !/^https?:/i.test(linha)) nome = linha;
   }
-  return { nome: nome.replace(/\\,/g, ',').slice(0, 80), tels: [...new Set(tels)] };
+  if (sobre && nome && !nome.toLocaleLowerCase('pt-BR').includes(sobre.toLocaleLowerCase('pt-BR'))) nome = `${nome} ${sobre}`.trim();
+  else if (sobre && !nome) nome = sobre;
+  nome = nome.replace(/^(\[[^\]]+\]\s*)+/, '').replace(/\\,/g, ',').trim().slice(0, 80);
+  return { nome, tels: [...new Set(tels)] };
 }
 async function guardarContato(dados) {
   const telefone = String(dados.telefone || dados.tels?.[0] || '').trim();
@@ -224,7 +257,7 @@ async function guardarContato(dados) {
   const tel = telLimpo(telefone);
   let c = (tel && clientes.find(x => telLimpo(x.telefone) === tel)) || clientes.find(x => x.nome.toLocaleLowerCase('pt-BR') === nome.toLocaleLowerCase('pt-BR'));
   if (!c) c = (await db.insert('clientes', [{ nome, telefone, carro: '' }]))[0];
-  else if (telefone && telLimpo(c.telefone) !== tel) c = await db.update('clientes', c.id, { telefone, nome: dados.nome ? nome : c.nome });
+  else if (c.nome !== nome || (tel && telLimpo(c.telefone) !== tel)) c = await db.update('clientes', c.id, { nome, telefone: telefone || c.telefone });
   return c;
 }
 async function usarContatoPendente() {
@@ -288,9 +321,9 @@ function preencherContato(dados) {
   }, 3000);
 }
 function waLink(tel, texto) {
-  let n = String(tel || '').replace(/\D/g, '');
+  let n = telLimpo(tel);
   if (n.length < 10) return '';
-  if (n.length <= 11) n = '55' + n;
+  n = '55' + n;
   return `https://wa.me/${n}?text=${encodeURIComponent(texto)}`;
 }
 function textoAviso(a) {
@@ -715,10 +748,8 @@ async function abrirAgendamento(atual) {
       ${clientes.length ? `<div class="campo"><span class="rotulo">Cliente já cadastrado</span><div class="chips">${
         clientes.slice(0, 12).map(c => `<button type="button" class="chip" data-cli="${c.id}">${esc(c.nome)}</button>`).join('')
       }</div></div>` : ''}
-      <button type="button" class="botao agenda" id="b-agenda">Meus contatos</button>
-      <button type="button" class="botao sec bloco" id="b-colar">Colar contato</button>
-      <p class="dica">Se o botão não preencher, abra o contato no celular, toque em Compartilhar e escolha Lava Jato. O nome e o telefone ficam guardados.</p>
-      <p class="dica" id="aviso-contato" hidden></p>
+      <button type="button" class="botao agenda" id="b-colar">Colar contato</button>
+      <p class="dica">Copie a pessoa nos contatos e toque aqui. O 041 da operadora sai sozinho.</p>
       <label class="campo"><span>Nome</span><input name="nome" required maxlength="80" value="${esc(o.nome)}"></label>
       <label class="campo"><span>Telefone com DDD</span><input name="telefone" type="tel" inputmode="tel" value="${esc(o.telefone)}" placeholder="11999998888"></label>
       <div class="chips" id="nums-contato"></div>
@@ -752,35 +783,6 @@ async function abrirAgendamento(atual) {
       $('[name=telefone]', m).value = c.telefone || '';
       $('[name=carro]', m).value = c.carro || '';
     });
-    $('#b-agenda', m).onclick = async () => {
-      if (!navigator.contacts || !navigator.contacts.select) return toast('Meus contatos abre no Chrome do Android.');
-      const fundo = m.closest('.modal-fundo');
-      const aviso = $('#aviso-contato', m);
-      if (fundo) fundo.dataset.trava = '1';
-      if (aviso) aviso.hidden = true;
-      m.removeAttribute('aria-modal');
-      let lista;
-      try { lista = await navigator.contacts.select(['name', 'tel'], { multiple: true }); }
-      catch (e) {
-        m.setAttribute('aria-modal', 'true');
-        setTimeout(() => fundo && delete fundo.dataset.trava, 800);
-        if (!e || e.name !== 'AbortError') toast('Não foi possível abrir os contatos.');
-        return;
-      }
-      m.setAttribute('aria-modal', 'true');
-      const corta = ev => { ev.preventDefault(); ev.stopPropagation(); };
-      document.addEventListener('click', corta, true);
-      setTimeout(() => { document.removeEventListener('click', corta, true); fundo && delete fundo.dataset.trava; }, 900);
-      const itens = Array.isArray(lista) ? lista : (lista ? [lista] : []);
-      const escolhido = itens.map(dadosContato).find(d => d.nome || (d.tels && d.tels.length));
-      if (!escolhido || (!escolhido.nome && !escolhido.tels.length)) {
-        if (aviso) { aviso.hidden = false; aviso.textContent = 'Este celular não entregou o contato. Abra a pessoa nos contatos, toque em Compartilhar e escolha Lava Jato.'; }
-        return;
-      }
-      try { await guardarContato(escolhido); } catch { /* preenche mesmo assim */ }
-      preencherContato(escolhido);
-      toast('Contato guardado');
-    };
     $('#b-colar', m).onclick = async () => {
       let texto = '';
       try { texto = await navigator.clipboard.readText(); }
