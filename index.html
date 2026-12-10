@@ -15,11 +15,27 @@
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
-  <script type="module" src="app.js"></script>
+  <script type="module" src="app.js?v=22"></script>
   <script>
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('sw.js');
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (sessionStorage.getItem('lj_trocou')) return;
+        sessionStorage.setItem('lj_trocou', '1');
+        location.reload();
+      });
     }
+    setTimeout(function () {
+      var el = document.querySelector('.carregando');
+      if (!el) return;
+      if (sessionStorage.getItem('lj_tenta')) {
+        el.textContent = 'Toque aqui para tentar de novo';
+        el.onclick = function () { sessionStorage.removeItem('lj_tenta'); location.reload(); };
+        return;
+      }
+      sessionStorage.setItem('lj_tenta', '1');
+      location.reload();
+    }, 12000);
   </script>
 </body>
 </html>

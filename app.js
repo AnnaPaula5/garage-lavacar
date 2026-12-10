@@ -1,5 +1,19 @@
 import { db, MODO_TESTE } from './db.js';
-import { esc, dinheiro, lerValor, valorParaCampo, soma, hojeISO, addDias, addMeses, mesAtual, mesDe, mesFatura, dividir, nomeMes, nomeDia, horaCurta } from './util.js';
+import { esc, dinheiro, lerValor, valorParaCampo, soma, hojeISO, addDias, addMeses, mesAtual, mesDe, nomeMes, nomeDia, horaCurta } from './util.js';
+
+function mesFatura(dataISO, cartao) {
+  const diaNum = Number(String(dataISO).slice(8, 10));
+  const [y, m] = String(mesDe(dataISO)).split('-').map(Number);
+  const dias = new Date(y, m, 0).getDate();
+  let fechamento = mesDe(dataISO);
+  if (diaNum >= Math.min(cartao.dia_fechamento, dias)) fechamento = addMeses(fechamento, 1);
+  return cartao.dia_vencimento > cartao.dia_fechamento ? fechamento : addMeses(fechamento, 1);
+}
+function dividir(total, n) {
+  const cent = Math.round(total * 100);
+  const base = Math.floor(cent / n);
+  return Array.from({ length: n }, (_, i) => (base + (i === 0 ? cent - base * n : 0)) / 100);
+}
 
 const st = {
   user: null,
@@ -51,11 +65,75 @@ const cat = id => st.cats.find(c => c.id === id);
 const dia = iso => String(iso || '').slice(0, 10);
 const formaNome = id => (FORMAS.find(([k]) => k === id) || [, 'Pix'])[1];
 
+const camadas = [];
+let popIgnorado = 0;
+
+function estadoAtual() {
+  return {
+    tela: st.tela, mes: st.mes, passados: st.passados, vistaClientes: st.vistaClientes,
+    filtro: st.filtro, ano: st.ano, rankTipo: st.rankTipo
+  };
+}
+function sincronizarHistorico() {
+  if (camadas.length || popIgnorado || (history.state && history.state.camada)) return;
+  history.replaceState(estadoAtual(), '');
+}
+function restaurarTela() {
+  const s = history.state;
+  if (!s || !s.tela || s.camada) return;
+  st.tela = s.tela;
+  if (s.mes) st.mes = s.mes;
+  st.passados = !!s.passados;
+  if (s.vistaClientes) st.vistaClientes = s.vistaClientes;
+  if (s.filtro) st.filtro = s.filtro;
+  if (s.ano) st.ano = s.ano;
+  if (s.rankTipo) st.rankTipo = s.rankTipo;
+  window.scrollTo(0, 0);
+  render();
+}
+function empurrarCamada(tirar) {
+  camadas.push(tirar);
+  const publicar = () => history.pushState({ camada: camadas.length }, '');
+  if (popIgnorado) {
+    const depois = () => {
+      window.removeEventListener('popstate', depois);
+      publicar();
+    };
+    window.addEventListener('popstate', depois);
+  } else publicar();
+}
+function fecharCamadaPeloUsuario(tirar) {
+  const i = camadas.lastIndexOf(tirar);
+  if (i < 0) { tirar(); return; }
+  camadas.splice(i, 1);
+  tirar();
+  if (history.state && history.state.camada) {
+    popIgnorado++;
+    history.back();
+  }
+}
+window.addEventListener('popstate', () => {
+  if (popIgnorado) { popIgnorado--; return; }
+  if (camadas.length) {
+    const tirar = camadas.pop();
+    tirar();
+    return;
+  }
+  restaurarTela();
+});
+
 function abrirModal(titulo, html, aoMontar, canto) {
   const fundo = document.createElement('div');
   fundo.className = 'modal-fundo';
   fundo.innerHTML = `<div class="modal" role="dialog" aria-modal="true"><div class="modal-topo"><h3>${esc(titulo)}</h3>${canto || ''}</div>${html}</div>`;
-  const fechar = () => fundo.remove();
+  let fechado = false;
+  const tirar = () => { if (fundo.isConnected) fundo.remove(); };
+  const fechar = () => {
+    if (fechado) return;
+    fechado = true;
+    fecharCamadaPeloUsuario(tirar);
+  };
+  empurrarCamada(tirar);
   fundo.addEventListener('click', e => { if (e.target === fundo && !fundo.dataset.trava) fechar(); });
   document.body.appendChild(fundo);
   aoMontar && aoMontar($('.modal', fundo), fechar);
@@ -164,11 +242,18 @@ function textoAviso(a) {
 }
 
 async function iniciar() {
-  try { st.user = await db.getUser(); } catch { st.user = null; }
-  if (!st.user) return telaLogin();
-  st.cats = await db.list('categorias');
-  await carregarCartoes();
-  render();
+  try {
+    try { sessionStorage.removeItem('lj_tenta'); } catch { /* segue */ }
+    try { st.user = await db.getUser(); } catch { st.user = null; }
+    if (!st.user) return telaLogin();
+    st.cats = await db.list('categorias');
+    await carregarCartoes();
+    render();
+  } catch (e) {
+    console.error(e);
+    app.innerHTML = `<div class="card" style="margin:16px"><p>Não foi possível abrir.</p><p class="erro">${esc(e.message || e)}</p>
+      <button class="botao" onclick="location.reload()">Tentar de novo</button></div>`;
+  }
 }
 
 function telaLogin() {
@@ -228,8 +313,10 @@ function casca(titulo, corpo, comMes) {
     </div>`;
   $$('[data-tela]').forEach(b => b.onclick = () => {
     if (b.dataset.tela === 'novo') return abrirAgendamento(null);
+    if (b.dataset.tela === st.tela) return;
     st.tela = b.dataset.tela;
     window.scrollTo(0, 0);
+    history.pushState(estadoAtual(), '');
     render();
   });
   $$('[data-mes]').forEach(b => b.onclick = () => { st.mes = addMeses(st.mes, Number(b.dataset.mes)); render(); });
@@ -248,6 +335,7 @@ async function render() {
     casca('Ops', `<div class="card"><p>Não foi possível carregar.</p><p class="erro">${esc(e.message || e)}</p>
       <button class="botao" onclick="location.reload()">Tentar de novo</button></div>`);
   }
+  sincronizarHistorico();
 }
 
 function pendente(a) { return a.status === 'feito' && !a.lancamento_id; }
@@ -391,7 +479,7 @@ function mostrarAvisos(lista) {
       </div>`).join('') || '<div class="vazio">Ninguém pendente.</div>'}
       <button type="button" class="botao sec bloco" id="b-fechar" style="margin-top:12px">Fechar</button>
     </div>`;
-    $('#b-fechar', fundo).onclick = () => fundo.remove();
+    $('#b-fechar', fundo).onclick = () => fecharAviso();
     $$('[data-wa]', fundo).forEach(b => b.onclick = async () => {
       const a = itens.find(x => x.id === b.dataset.wa);
       const link = waLink(a.telefone, textoAviso(a));
@@ -407,7 +495,15 @@ function mostrarAvisos(lista) {
     });
   };
   desenhar(lista);
-  fundo.addEventListener('click', e => { if (e.target === fundo) fundo.remove(); });
+  let fechado = false;
+  const tirar = () => { if (fundo.isConnected) fundo.remove(); };
+  const fecharAviso = () => {
+    if (fechado) return;
+    fechado = true;
+    fecharCamadaPeloUsuario(tirar);
+  };
+  empurrarCamada(tirar);
+  fundo.addEventListener('click', e => { if (e.target === fundo) fecharAviso(); });
   document.body.appendChild(fundo);
 }
 
@@ -575,7 +671,7 @@ async function abrirAgendamento(atual) {
         <p class="dica">O horário fica marcado. Se o dia passar e não cancelar, ele vai para A receber.</p></div>
         ${pago(existente) ? `<p class="dica">Pago no ${esc(formaNome(existente.forma))}. Já entrou no caixa.</p>` : `<button type="button" class="botao bloco" id="b-conc">Concluir</button>
         <p class="dica">Escolhe como pagou e toca em Salvar. Receber depois fica no canto.</p>`}` : '<p class="dica">O pagamento fica para o fim do serviço. Se o dia passar sem cancelar, fica em A receber.</p>'}
-      <button class="botao agenda">Salvar</button>
+      <button type="submit" class="botao agenda" id="b-salvar">Salvar</button>
     </form>
     ${existente ? '<button type="button" class="botao perigo bloco" id="b-exc" style="margin-top:8px">Excluir horário</button>' : ''}`, (m, fechar) => {
     const ler = () => {
@@ -684,12 +780,12 @@ async function abrirAgendamento(atual) {
       if (!o.nome) return toast('Escreva o nome.');
       if (!o.escolhidos.length) return toast('Escolha pelo menos um serviço.');
       if (o.valor != null && (isNaN(o.valor) || o.valor < 0)) return toast('Valor inválido.');
-      const btn = $('button.botao.sec', e.target);
-      btn.disabled = true;
+      const btn = $('#b-salvar', e.target);
+      if (btn) btn.disabled = true;
       let salvo;
       try { salvo = await tentar(gravar); }
-      catch { btn.disabled = false; return; }
-      if (!salvo) { btn.disabled = false; return; }
+      catch { if (btn) btn.disabled = false; return; }
+      if (!salvo) { if (btn) btn.disabled = false; return; }
       fechar();
       toast('Horário salvo');
       render();
